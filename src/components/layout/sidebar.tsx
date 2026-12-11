@@ -84,6 +84,7 @@ export const NAV_ITEMS: NavItem[] = [
     href: "/reports",
     icon: FolderArchive,
     children: [
+      { title: "Day-wise Bills", href: "/reports/daily-bills" },
       { title: "Purchase Reports", href: "/reports/purchases" },
       { title: "Sales Reports", href: "/reports/sales" },
       { title: "Inventory Reports", href: "/reports/inventory" },
@@ -125,7 +126,7 @@ interface SidebarProps {
   className?: string;
 }
 
-function isPathMatch(pathname: string, href: string): boolean {
+export function isPathMatch(pathname: string, href: string): boolean {
   const baseHref = href.split("?")[0];
   if (href.includes("?")) return false;
   if (baseHref === "/") return pathname === "/";

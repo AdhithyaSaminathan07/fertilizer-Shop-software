@@ -42,10 +42,12 @@ export function middleware(request: NextRequest) {
     }
   }
 
-  // 2. Allow static files, Next.js internal assets, and explicit public routes
+  // 2. Allow static files, Next.js internal assets, PWA manifest/icons, and explicit public routes
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/favicon.ico") ||
+    pathname === "/manifest.webmanifest" ||
+    pathname.startsWith("/assets/") ||
     PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`))
   ) {
     return NextResponse.next();

@@ -16,6 +16,7 @@ import {
 import { cn } from "@/lib/utils";
 
 const REPORTS_TABS = [
+  { label: "Day-wise Bills", href: "/reports/daily-bills", icon: Receipt },
   { label: "Purchase Reports", href: "/reports/purchases", alias: "/records/purchases", icon: ClipboardList },
   { label: "Sales Reports", href: "/reports/sales", alias: "/records/sales", icon: Receipt },
   { label: "Inventory Reports", href: "/reports/inventory", icon: Package },

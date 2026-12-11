@@ -38,6 +38,8 @@ interface ProductOption {
   brand: string;
   primaryUnit: string;
   purchasePrice?: number;
+  currentStock?: number;
+  status?: string;
   unitConversion?: {
     enabled: boolean;
     baseUnit: string;
@@ -106,7 +108,7 @@ function round2(val: number): number {
 function createDefaultItem(id: string): FormItem {
   return {
     id,
-    isManualProduct: true,
+    isManualProduct: false,
     productId: "",
     productName: "",
     brand: "",
@@ -123,7 +125,7 @@ function createDefaultItem(id: string): FormItem {
     isSplitDestination: false,
     destinationSplits: [],
     batches: [{ batchNumber: "", quantity: 1 }],
-    showCatalogueSelector: false,
+    showCatalogueSelector: true,
   };
 }
 
@@ -195,6 +197,8 @@ function NewPurchaseModalContent({
   // Reference data
   const [suppliers, setSuppliers] = useState<ISupplier[]>([]);
   const [products, setProducts] = useState<ProductOption[]>([]);
+  const [productSearchByItem, setProductSearchByItem] = useState<Record<string, string>>({});
+  const [searchingProducts, setSearchingProducts] = useState(false);
   const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [stockLocations, setStockLocations] = useState<
     { id: string; name: string; code: string; type: string }[]
@@ -263,7 +267,7 @@ function NewPurchaseModalContent({
       try {
         const [supRes, prodRes, catRes] = await Promise.all([
           fetch("/api/suppliers?status=ACTIVE&limit=100", { credentials: "same-origin" }),
-          fetch("/api/products?limit=100", { credentials: "same-origin" }),
+          fetch("/api/products?status=ACTIVE&limit=100", { credentials: "same-origin" }),
           fetch("/api/categories?status=ACTIVE&limit=100", { credentials: "same-origin" }),
         ]);
 
@@ -328,6 +332,56 @@ function NewPurchaseModalContent({
   }, []);
 
   const selectedSupplier = suppliers.find((s) => (s.id || s._id) === selectedSupplierId);
+
+  function handleSetItemMode(itemId: string, mode: "EXISTING" | "NEW") {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        if (mode === "EXISTING") {
+          return {
+            ...item,
+            isManualProduct: false,
+            saveToCatalogue: false,
+            showCatalogueSelector: !item.productId,
+          };
+        }
+        return {
+          ...item,
+          isManualProduct: true,
+          productId: "",
+          sku: "",
+          showCatalogueSelector: false,
+        };
+      })
+    );
+  }
+
+  function handleProductSearchChange(itemId: string, term: string) {
+    setProductSearchByItem((prev) => ({ ...prev, [itemId]: term }));
+    const trimmed = term.trim();
+    if (trimmed.length < 2) return;
+
+    setSearchingProducts(true);
+    fetch(
+      `/api/products?status=ACTIVE&limit=50&search=${encodeURIComponent(trimmed)}`,
+      { credentials: "same-origin" }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((prodData) => {
+        if (!prodData?.success) return;
+        const found: ProductOption[] =
+          prodData.data?.items || prodData.data?.products || [];
+        if (found.length === 0) return;
+        setProducts((prev) => {
+          const map = new Map<string, ProductOption>();
+          for (const p of prev) map.set(p._id, p);
+          for (const p of found) map.set(p._id, p);
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => {})
+      .finally(() => setSearchingProducts(false));
+  }
 
   function handleToggleCatalogueSelector(itemId: string) {
     setItems((prev) =>
@@ -529,6 +583,30 @@ function NewPurchaseModalContent({
 
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
+      if (!it.isManualProduct && !it.productId) {
+        reportValidationError(
+          `Line #${i + 1}: Please select an existing Inventory product or switch to 'Enter New Purchase Product'.`,
+          `prod-search-${it.id}`
+        );
+        return;
+      }
+
+      if (it.productId) {
+        const matchedProd = products.find((p) => p._id === it.productId);
+        if (
+          matchedProd &&
+          it.primaryUnit &&
+          matchedProd.primaryUnit &&
+          it.primaryUnit.toUpperCase() !== matchedProd.primaryUnit.toUpperCase()
+        ) {
+          reportValidationError(
+            `Unit mismatch for '${it.productName}': selected product uses '${matchedProd.primaryUnit}', not '${it.primaryUnit}'.`,
+            `prod-unit-${it.id}`
+          );
+          return;
+        }
+      }
+
       if (!it.productName.trim() || it.productName.trim().length < 2) {
         reportValidationError(
           `Product name for line #${i + 1} must be at least 2 characters.`,
@@ -899,10 +977,10 @@ function NewPurchaseModalContent({
         className="relative z-10 flex flex-col w-full h-full max-h-[100dvh] sm:h-auto sm:max-h-[90vh] sm:w-[95vw] lg:max-w-[960px] bg-white sm:rounded-2xl shadow-2xl border-0 sm:border sm:border-slate-200 overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:pt-0 sm:pb-0"
       >
         {/* Fixed Modal Header */}
-        <div className="shrink-0 flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-slate-200 bg-white">
+        <div className="shrink-0 flex items-center justify-between px-4 sm:px-5 py-2.5 border-b border-slate-200 bg-white">
           <h2
             id="new-purchase-modal-title"
-            className="text-base sm:text-lg font-bold text-slate-900 tracking-tight"
+            className="text-sm sm:text-base font-bold text-slate-900 tracking-tight"
           >
             {isEditMode
               ? `Edit Purchase — ${editPurchase?.purchaseNumber}`
@@ -913,14 +991,14 @@ function NewPurchaseModalContent({
             disabled={submitting}
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors disabled:opacity-50"
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors disabled:opacity-50"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Scrollable Form Content */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-4 space-y-5 bg-[#F7F9F6]/70 overscroll-contain">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3.5 sm:px-5 py-3 space-y-3 bg-[#F7F9F6]/70 overscroll-contain">
           {isEditMode && editPurchase && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -960,144 +1038,111 @@ function NewPurchaseModalContent({
             </div>
           )}
 
-          {/* Section 1: Supplier & Invoice Information */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {/* Supplier Selection */}
-            <Card className="lg:col-span-2 border border-slate-200/80 shadow-xs p-4">
-              <CardHeader className="p-0 pb-3 border-b border-slate-100 flex-row items-center justify-between gap-2">
-                <CardTitle className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                  <Building2 className="w-4 h-4 text-[#176B3A]" />
-                  Supplier Information
-                </CardTitle>
-                <Link
-                  href="/suppliers"
-                  className="text-xs text-[#176B3A] hover:underline font-medium shrink-0"
+          {/* Section 1: Purchase Details */}
+          <Card className="border border-slate-200/80 shadow-xs p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs sm:text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-[#176B3A]" />
+                Purchase Details
+              </span>
+              <Link
+                href="/suppliers"
+                className="text-xs text-[#176B3A] hover:underline font-medium shrink-0"
+              >
+                + Manage Suppliers
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+              <div className="lg:col-span-5">
+                <label
+                  htmlFor="supplier-select"
+                  className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                 >
-                  + Manage Suppliers
-                </Link>
-              </CardHeader>
+                  Supplier *
+                </label>
+                <select
+                  id="supplier-select"
+                  value={selectedSupplierId}
+                  onChange={(e) => setSelectedSupplierId(e.target.value)}
+                  disabled={dataLoading}
+                  aria-label="Select Supplier"
+                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A] focus:border-transparent"
+                >
+                  <option value="">-- Choose Supplier --</option>
+                  {suppliers.map((s) => {
+                    const sId = s.id || s._id;
+                    return (
+                      <option key={sId} value={sId}>
+                        {s.name} {s.gstin ? `(GST: ${s.gstin})` : ""} - {s.phone}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
 
-              <CardContent className="p-0 pt-3.5 space-y-3">
-                <div>
-                  <label
-                    htmlFor="supplier-select"
-                    className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5"
-                  >
-                    Select Supplier *
-                  </label>
-                  <select
-                    id="supplier-select"
-                    value={selectedSupplierId}
-                    onChange={(e) => setSelectedSupplierId(e.target.value)}
-                    disabled={dataLoading}
-                    aria-label="Select Supplier"
-                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A] focus:border-transparent"
-                  >
-                    <option value="">-- Choose a Registered Supplier --</option>
-                    {suppliers.map((s) => {
-                      const sId = s.id || s._id;
-                      return (
-                        <option key={sId} value={sId}>
-                          {s.name} {s.gstin ? `(GST: ${s.gstin})` : ""} - {s.phone}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+              <div className="lg:col-span-3">
+                <label
+                  htmlFor="invoice-no-input"
+                  className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
+                >
+                  Invoice # *
+                </label>
+                <Input
+                  id="invoice-no-input"
+                  placeholder="e.g. INV-2026-881"
+                  value={supplierInvoiceNumber}
+                  onChange={(e) => setSupplierInvoiceNumber(e.target.value)}
+                  className="h-9 bg-white font-mono text-xs sm:text-sm"
+                />
+              </div>
 
-                {selectedSupplier && (
-                  <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-lg text-xs space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-900 text-sm">
-                        {selectedSupplier.name}
-                      </span>
-                      <Badge variant="agri" size="sm">
-                        ACTIVE
-                      </Badge>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-slate-600 pt-1">
-                      <div>
-                        <span className="text-slate-400 block text-[11px]">Contact Person:</span>
-                        <span className="font-medium text-slate-800">
-                          {selectedSupplier.contactPerson || "—"}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400 block text-[11px]">Phone:</span>
-                        <span className="font-medium text-slate-800">{selectedSupplier.phone}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400 block text-[11px]">GSTIN:</span>
-                        <span className="font-mono font-medium text-slate-800">
-                          {selectedSupplier.gstin || "Unregistered"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Invoice Metadata */}
-            <Card className="border border-slate-200/80 shadow-xs p-4">
-              <CardHeader className="p-0 pb-3 border-b border-slate-100">
-                <CardTitle className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[#176B3A]" />
-                  Invoice Particulars
-                </CardTitle>
-              </CardHeader>
-
-              <CardContent className="p-0 pt-3.5 space-y-3">
-                <div>
-                  <label
-                    htmlFor="invoice-no-input"
-                    className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1"
-                  >
-                    Supplier Invoice # *
-                  </label>
-                  <Input
-                    id="invoice-no-input"
-                    placeholder="e.g. INV-2026-881"
-                    value={supplierInvoiceNumber}
-                    onChange={(e) => setSupplierInvoiceNumber(e.target.value)}
-                    className="bg-white font-mono text-sm"
-                  />
-                </div>
-
+              <div className="grid grid-cols-2 gap-2.5 lg:col-span-4">
                 <div>
                   <label
                     htmlFor="invoice-date-input"
-                    className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                    className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                   >
-                    Supplier Invoice Date *
+                    Invoice Date *
                   </label>
                   <Input
                     id="invoice-date-input"
                     type="date"
                     value={supplierInvoiceDate}
                     onChange={(e) => setSupplierInvoiceDate(e.target.value)}
-                    className="bg-white text-sm"
+                    className="h-9 bg-white text-xs sm:text-sm"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="purchase-date-input"
-                    className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                    className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                   >
-                    Purchase / Entry Date
+                    Purchase Date
                   </label>
                   <Input
                     id="purchase-date-input"
                     type="date"
                     value={purchaseDate}
                     onChange={(e) => setPurchaseDate(e.target.value)}
-                    className="bg-white text-sm"
+                    className="h-9 bg-white text-xs sm:text-sm"
                   />
                 </div>
-              </CardContent>
-            </Card>
-          </div>
+              </div>
+            </div>
+
+            {selectedSupplier && (
+              <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200/80 rounded-lg text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-semibold text-slate-900">{selectedSupplier.name}</span>
+                <span>Phone: {selectedSupplier.phone}</span>
+                <span>GSTIN: {selectedSupplier.gstin || "Unregistered"}</span>
+                {selectedSupplier.contactPerson && (
+                  <span>Contact: {selectedSupplier.contactPerson}</span>
+                )}
+              </div>
+            )}
+          </Card>
 
           {/* Stock Destination Section */}
           {stockLocations.length > 0 && (() => {
@@ -1107,24 +1152,19 @@ function NewPurchaseModalContent({
             const isRetailSelected = selectedLoc?.type === "RETAIL";
 
             return (
-              <Card className="border border-emerald-200/90 bg-emerald-50/40 shadow-xs p-4 space-y-3">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                      <MapPin className="w-4 h-4 text-[#176B3A]" />
-                      Where should this stock be stored?
-                    </div>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      Choose the default storage location. Individual lines can override or split across locations.
-                    </p>
+              <Card className="border border-emerald-200/90 bg-emerald-50/40 shadow-xs p-3 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="text-xs sm:text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-[#176B3A]" />
+                    Stock Destination
                   </div>
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 gap-1">
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 gap-1">
                       <button
                         type="button"
                         disabled={!retailLoc}
                         onClick={() => retailLoc && setDestinationLocationId(retailLoc.id)}
-                        className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                        className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
                           isRetailSelected
                             ? "bg-[#176B3A] text-white"
                             : "text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1140,7 +1180,7 @@ function NewPurchaseModalContent({
                           if (!isRetailSelected && selectedLoc?.type === "WAREHOUSE") return;
                           if (warehouseLocs[0]) setDestinationLocationId(warehouseLocs[0].id);
                         }}
-                        className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                        className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
                           !isRetailSelected && selectedLoc?.type === "WAREHOUSE"
                             ? "bg-[#176B3A] text-white"
                             : "text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1155,7 +1195,7 @@ function NewPurchaseModalContent({
                         value={destinationLocationId}
                         onChange={(e) => setDestinationLocationId(e.target.value)}
                         aria-label="Select destination warehouse"
-                        className="h-9 px-3 rounded-lg border border-emerald-300 bg-white text-xs font-medium text-slate-800 sm:min-w-[220px]"
+                        className="h-8 px-2.5 rounded-lg border border-emerald-300 bg-white text-xs font-medium text-slate-800 sm:min-w-[200px]"
                       >
                         {warehouseLocs.map((loc) => (
                           <option key={loc.id} value={loc.id}>
@@ -1167,58 +1207,64 @@ function NewPurchaseModalContent({
                   </div>
                 </div>
                 {retailProvisioningError && !retailLoc && (
-                  <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
                     <span>{retailProvisioningError}</span>
                     <Link href="/settings" className="font-semibold text-[#176B3A] underline">
                       Open Settings &rarr;
                     </Link>
                   </div>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-emerald-200/70 text-[11px] text-slate-600">
-                  <div className="flex items-start gap-1.5">
-                    <Store className="w-3.5 h-3.5 text-[#176B3A] shrink-0 mt-0.5" />
-                    <span>
-                      <strong className="text-slate-800">Inventory (Shop):</strong> Stock available for shop billing.
-                    </span>
-                  </div>
-                  <div className="flex items-start gap-1.5">
-                    <Warehouse className="w-3.5 h-3.5 text-[#176B3A] shrink-0 mt-0.5" />
-                    <span>
-                      <strong className="text-slate-800">Warehouse (Godown):</strong> Stock stored in a separate physical godown.
-                    </span>
-                  </div>
-                </div>
               </Card>
             );
           })()}
 
           {/* Section 2: Purchased Products & Batches */}
-          <Card className="border border-slate-200/80 shadow-xs p-4">
-            <CardHeader className="p-0 pb-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-              <div>
-                <CardTitle className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-[#176B3A]" />
-                  Purchased Products &amp; Batches
-                </CardTitle>
-              </div>
+          <Card className="border border-slate-200/80 shadow-xs p-3.5">
+            <CardHeader className="p-0 pb-2.5 border-b border-slate-100 flex flex-row items-center justify-between gap-2">
+              <CardTitle className="text-xs sm:text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-[#176B3A]" />
+                Products &amp; Batches
+              </CardTitle>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={handleAddItem}
-                leftIcon={<Plus className="w-4 h-4" />}
-                className="w-full sm:w-auto justify-center"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                className="h-8 text-xs"
               >
                 Add Product
               </Button>
             </CardHeader>
 
-            <CardContent className="p-0 pt-4 space-y-4">
+            <CardContent className="p-0 pt-3 space-y-3">
               {items.map((item, index) => {
                 const calc = itemCalculations[index];
                 const batchSum = item.batches.reduce((sum, b) => sum + (Number(b.quantity) || 0), 0);
                 const isBatchFullyAllocated = round2(batchSum) === round2(item.orderedQty);
                 const isBatchOverAllocated = round2(batchSum) > round2(item.orderedQty);
+
+                const searchTerm = (productSearchByItem[item.id] || "").trim().toLowerCase();
+                const matchingProducts = products.filter((p) => {
+                  if (!searchTerm) return true;
+                  return (
+                    p.name.toLowerCase().includes(searchTerm) ||
+                    (p.brand || "").toLowerCase().includes(searchTerm) ||
+                    (p.sku || "").toLowerCase().includes(searchTerm)
+                  );
+                });
+                const selectedProductObj = item.productId
+                  ? products.find((p) => p._id === item.productId)
+                  : undefined;
+                const duplicateHintProduct =
+                  item.isManualProduct && item.productName.trim().length >= 2
+                    ? products.find(
+                        (p) =>
+                          p.name.trim().toLowerCase() === item.productName.trim().toLowerCase() &&
+                          (!item.brand.trim() ||
+                            (p.brand || "").trim().toLowerCase() === item.brand.trim().toLowerCase())
+                      )
+                    : undefined;
 
                 return (
                   <div
@@ -1233,38 +1279,52 @@ function NewPurchaseModalContent({
                         <span className="text-xs font-semibold text-slate-800">
                           Product #{index + 1}
                         </span>
-                        {item.productId ? (
+                        {!item.isManualProduct && item.productId ? (
                           <Badge variant="agri" size="sm">
-                            Catalog: {item.sku || "Linked"}
+                            Existing Inventory: {item.sku || "Linked"}
+                          </Badge>
+                        ) : !item.isManualProduct ? (
+                          <Badge variant="warning" size="sm">
+                            Select Inventory Product
                           </Badge>
                         ) : item.saveToCatalogue ? (
                           <Badge variant="agri" size="sm">
-                            Will Save to Catalog
+                            New Product (Save to Catalogue)
                           </Badge>
                         ) : (
                           <Badge variant="neutral" size="sm">
-                            Purchase Only
+                            New Purchase-Only Product
                           </Badge>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleToggleCatalogueSelector(item.id)}
-                          className="text-xs h-8 text-slate-700 hover:text-[#176B3A]"
-                          leftIcon={
-                            item.showCatalogueSelector ? (
-                              <X className="w-3.5 h-3.5" />
-                            ) : (
-                              <Search className="w-3.5 h-3.5" />
-                            )
-                          }
-                        >
-                          {item.showCatalogueSelector ? "Close Search" : "Catalogue Product"}
-                        </Button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {(item.receivedQty || 0) === 0 && (
+                          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-semibold">
+                            <button
+                              type="button"
+                              onClick={() => handleSetItemMode(item.id, "EXISTING")}
+                              className={`px-2.5 py-1 rounded-md transition-colors ${
+                                !item.isManualProduct
+                                  ? "bg-[#176B3A] text-white"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              Select Existing Inventory Product
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetItemMode(item.id, "NEW")}
+                              className={`px-2.5 py-1 rounded-md transition-colors ${
+                                item.isManualProduct
+                                  ? "bg-slate-800 text-white"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              Enter New Purchase Product
+                            </button>
+                          </div>
+                        )}
 
                         {(item.receivedQty || 0) > 0 && (
                           <Badge variant="success" size="sm">
@@ -1284,54 +1344,147 @@ function NewPurchaseModalContent({
                       </div>
                     </div>
 
-                    {item.showCatalogueSelector && (
-                      <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg space-y-2">
-                        <div className="flex items-center justify-between gap-2">
+                    {!item.isManualProduct && (!item.productId || item.showCatalogueSelector) && (
+                      <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="text-xs font-semibold text-emerald-950 flex items-center gap-1.5">
-                            <Building2 className="w-3.5 h-3.5 text-[#176B3A]" />
-                            Select Existing Catalogue Product:
+                            <Search className="w-3.5 h-3.5 text-[#176B3A]" />
+                            Search Existing Inventory Product (Name, Brand, or SKU)
                           </span>
-                          <span className="text-[11px] text-emerald-700">
-                            {products.length} products
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-emerald-700">
+                              {searchingProducts
+                                ? "Searching..."
+                                : `${matchingProducts.length} match${matchingProducts.length === 1 ? "" : "es"}`}
+                            </span>
+                            {item.productId && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCatalogueSelector(item.id)}
+                                className="text-[11px] text-slate-600 hover:text-slate-900 underline font-medium"
+                              >
+                                Close
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <select
-                          value={item.productId}
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              handleProductSelect(item.id, e.target.value);
-                            }
-                          }}
-                          aria-label="Select Catalogue Product"
-                          className="w-full h-9 px-3 rounded-lg border border-emerald-300 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
-                        >
-                          <option value="">-- Choose Catalogue Product --</option>
-                          {products.map((p) => (
-                            <option key={p._id} value={p._id}>
-                              {p.name} ({p.brand}) {p.sku ? `[${p.sku}]` : ""} — {p.primaryUnit}{" "}
-                              {p.purchasePrice ? `(Cost: ₹${p.purchasePrice})` : ""}
-                            </option>
-                          ))}
-                        </select>
+
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <Input
+                            id={`prod-search-${item.id}`}
+                            value={productSearchByItem[item.id] || ""}
+                            onChange={(e) => handleProductSearchChange(item.id, e.target.value)}
+                            placeholder="Type product name, brand, or SKU..."
+                            className="pl-8 h-9 bg-white border-emerald-300 text-xs sm:text-sm"
+                          />
+                        </div>
+
+                        <div className="max-h-52 overflow-y-auto rounded-lg border border-emerald-200 bg-white divide-y divide-slate-100">
+                          {matchingProducts.length === 0 ? (
+                            <div className="p-3 text-xs text-slate-500 text-center">
+                              No active inventory product matches &ldquo;{productSearchByItem[item.id]}&rdquo;.
+                              You can switch to <strong>Enter New Purchase Product</strong> above.
+                            </div>
+                          ) : (
+                            matchingProducts.slice(0, 50).map((p) => {
+                              const isSelected = p._id === item.productId;
+                              return (
+                                <button
+                                  key={p._id}
+                                  type="button"
+                                  onClick={() => handleProductSelect(item.id, p._id)}
+                                  className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                                    isSelected
+                                      ? "bg-emerald-50 text-[#176B3A] font-semibold"
+                                      : "hover:bg-slate-50 text-slate-800"
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-semibold truncate">{p.name}</div>
+                                    <div className="text-[11px] text-slate-500 truncate">
+                                      {p.brand || "Generic"}
+                                      {p.sku ? ` • SKU: ${p.sku}` : ""}
+                                      {` • Unit: ${p.primaryUnit}`}
+                                    </div>
+                                  </div>
+                                  <div className="text-right shrink-0 space-y-0.5">
+                                    <div className="text-[11px] font-medium text-slate-700">
+                                      Retail Stock:{" "}
+                                      <span
+                                        className={
+                                          (p.currentStock ?? 0) <= 0
+                                            ? "text-amber-700 font-semibold"
+                                            : "text-emerald-700 font-semibold"
+                                        }
+                                      >
+                                        {p.currentStock ?? 0} {p.primaryUnit}
+                                      </span>
+                                    </div>
+                                    {typeof p.purchasePrice === "number" && p.purchasePrice > 0 && (
+                                      <div className="text-[10px] text-slate-400">
+                                        Last Cost: ₹{p.purchasePrice.toFixed(2)}
+                                      </div>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
                       </div>
                     )}
 
-                    {item.productId && (
+                    {!item.isManualProduct && item.productId && (
                       <div className="p-2.5 bg-emerald-50 border border-emerald-200/80 rounded-lg flex items-center justify-between flex-wrap gap-2 text-xs">
                         <div className="flex items-center gap-2 text-emerald-900">
                           <CheckCircle2 className="w-4 h-4 text-[#176B3A] shrink-0" />
                           <span>
-                            Populated from catalogue: <strong>{item.productName}</strong> ({item.brand})
-                            {item.sku ? ` [${item.sku}]` : ""}
+                            Existing Inventory Product: <strong>{item.productName}</strong> ({item.brand})
+                            {item.sku ? ` • SKU: ${item.sku}` : ""}
+                            {` • Unit: ${item.primaryUnit}`}
+                            {selectedProductObj !== undefined
+                              ? ` • Retail Stock: ${selectedProductObj.currentStock ?? 0} ${item.primaryUnit}`
+                              : ""}
                           </span>
                         </div>
-                        <button
+                        {(item.receivedQty || 0) === 0 && (
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCatalogueSelector(item.id)}
+                              className="text-[11px] text-[#176B3A] hover:underline font-semibold"
+                            >
+                              Change Product
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDisconnectCatalogue(item.id)}
+                              className="text-[11px] text-slate-600 hover:text-rose-600 underline font-medium"
+                            >
+                              Switch to New Product
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {duplicateHintProduct && (
+                      <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between flex-wrap gap-2 text-xs text-amber-900">
+                        <span>
+                          Existing inventory product found:{" "}
+                          <strong>{duplicateHintProduct.name}</strong> ({duplicateHintProduct.brand})
+                          {duplicateHintProduct.sku ? ` [${duplicateHintProduct.sku}]` : ""}.
+                        </span>
+                        <Button
                           type="button"
-                          onClick={() => handleDisconnectCatalogue(item.id)}
-                          className="text-[11px] text-slate-600 hover:text-rose-600 underline font-medium"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleProductSelect(item.id, duplicateHintProduct._id)}
+                          className="h-7 text-xs border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
                         >
-                          Disconnect
-                        </button>
+                          Use Existing Product
+                        </Button>
                       </div>
                     )}
 
@@ -1995,23 +2148,23 @@ function NewPurchaseModalContent({
             </CardContent>
           </Card>
 
-          {/* Section 3: Payment & Grand Totals */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <Card className="lg:col-span-2 border border-slate-200/80 shadow-xs p-4 space-y-3.5">
-              <CardHeader className="p-0 pb-2.5 border-b border-slate-100">
-                <CardTitle className="text-sm font-semibold text-slate-800 flex items-center gap-2">
+          {/* Section 3: Payment & Totals */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <Card className="lg:col-span-2 border border-slate-200/80 shadow-xs p-3.5 space-y-2.5">
+              <CardHeader className="p-0 pb-2 border-b border-slate-100">
+                <CardTitle className="text-xs sm:text-sm font-semibold text-slate-800 flex items-center gap-1.5">
                   <CreditCard className="w-4 h-4 text-[#176B3A]" />
-                  Upfront Supplier Payment &amp; Details
+                  Payment &amp; Notes
                 </CardTitle>
               </CardHeader>
-              <CardContent className="p-0 space-y-3.5">
+              <CardContent className="p-0 space-y-2.5">
                 <div>
                   <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
                     <label
                       htmlFor="amount-paid-input"
-                      className="block text-xs font-semibold text-slate-700"
+                      className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider"
                     >
-                      Upfront Amount Paid (₹) — Optional
+                      Amount Paid (₹)
                     </label>
                     <div className="flex items-center gap-1.5 text-xs">
                       <button
@@ -2043,27 +2196,22 @@ function NewPurchaseModalContent({
                     placeholder="0.00"
                     value={amountPaid || ""}
                     onChange={(e) => setAmountPaid(parseFloat(e.target.value) || 0)}
-                    className="bg-white font-mono text-sm w-full sm:max-w-xs"
+                    className="h-9 bg-white font-mono text-sm w-full sm:max-w-xs"
                   />
                 </div>
 
                 {amountPaid > totals.grandTotal && (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-800">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <p className="font-semibold text-amber-900">
-                        Supplier Advance Payment: ₹{(amountPaid - totals.grandTotal).toFixed(2)}
-                      </p>
-                      <p className="text-amber-700">
-                        Excess payment is treated as an advance credit with the supplier.
-                      </p>
-                    </div>
+                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-800">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      Supplier Advance: <strong>₹{(amountPaid - totals.grandTotal).toFixed(2)}</strong>
+                    </span>
                   </div>
                 )}
 
                 {amountPaid > 0 && (
-                  <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-lg space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-2.5 bg-slate-50 border border-slate-200/80 rounded-lg">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label
                           htmlFor="payment-method-select"
@@ -2075,11 +2223,11 @@ function NewPurchaseModalContent({
                           id="payment-method-select"
                           value={paymentMethod}
                           onChange={(e) => setPaymentMethod(e.target.value as any)}
-                          className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
                         >
                           <option value="CASH">Cash</option>
-                          <option value="UPI">UPI (GPay / PhonePe / Paytm)</option>
-                          <option value="BANK_TRANSFER">Bank Transfer (NEFT / RTGS / IMPS)</option>
+                          <option value="UPI">UPI</option>
+                          <option value="BANK_TRANSFER">Bank Transfer</option>
                           <option value="CHEQUE">Cheque</option>
                         </select>
                       </div>
@@ -2089,18 +2237,18 @@ function NewPurchaseModalContent({
                           htmlFor="payment-ref-input"
                           className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
                         >
-                          Payment Reference / Transaction ID
+                          Reference / UTR #
                         </label>
                         <Input
                           id="payment-ref-input"
                           placeholder={
                             paymentMethod === "UPI"
-                              ? "e.g. UPI Ref / UTR #"
+                              ? "UPI Ref / UTR #"
                               : paymentMethod === "BANK_TRANSFER"
-                              ? "e.g. NEFT UTR #"
+                              ? "NEFT / RTGS UTR #"
                               : paymentMethod === "CHEQUE"
-                              ? "e.g. Cheque #"
-                              : "Optional Voucher #"
+                              ? "Cheque #"
+                              : "Voucher # (optional)"
                           }
                           value={paymentReference}
                           onChange={(e) => setPaymentReference(e.target.value)}
@@ -2114,65 +2262,64 @@ function NewPurchaseModalContent({
                 <div>
                   <label
                     htmlFor="internal-notes-input"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
                   >
-                    Internal Remarks / Goods Note (Optional)
+                    Notes (Optional)
                   </label>
-                  <textarea
+                  <Input
                     id="internal-notes-input"
-                    rows={2}
                     placeholder="e.g. Transport, Vehicle #, Driver"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                    className="h-9 bg-white text-xs sm:text-sm"
                   />
                 </div>
               </CardContent>
             </Card>
 
-            <Card className="border border-slate-200/80 shadow-xs p-4">
-              <CardHeader className="p-0 pb-2.5 border-b border-slate-100">
-                <CardTitle className="text-sm font-semibold text-slate-800">
-                  Purchase Bill Summary
+            <Card className="border border-slate-200/80 shadow-xs p-3.5">
+              <CardHeader className="p-0 pb-2 border-b border-slate-100">
+                <CardTitle className="text-xs sm:text-sm font-semibold text-slate-800">
+                  Totals
                 </CardTitle>
               </CardHeader>
-              <CardContent className="p-0 pt-3 space-y-2 text-xs">
+              <CardContent className="p-0 pt-2.5 space-y-1.5 text-xs">
                 <div className="flex justify-between text-slate-600">
-                  <span>Gross Subtotal:</span>
+                  <span>Subtotal:</span>
                   <span className="font-mono">₹{totals.gross.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between text-slate-600">
-                  <span>Invoiced Discount:</span>
+                  <span>Discount:</span>
                   <span className="font-mono text-emerald-700">-₹{totals.discount.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between text-slate-600">
-                  <span>Taxable Value:</span>
+                  <span>Taxable:</span>
                   <span className="font-mono">₹{totals.taxable.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between text-slate-600">
-                  <span>Total GST:</span>
+                  <span>GST:</span>
                   <span className="font-mono">₹{totals.tax.toFixed(2)}</span>
                 </div>
-                <div className="border-t border-slate-200/80 pt-2 flex justify-between font-bold text-sm text-slate-900">
-                  <span>Grand Total:</span>
-                  <span className="font-mono text-base text-[#176B3A]">
+                <div className="border-t border-slate-200/80 pt-1.5 flex justify-between font-bold text-sm text-slate-900">
+                  <span>Invoice Total:</span>
+                  <span className="font-mono text-[#176B3A]">
                     ₹{totals.grandTotal.toFixed(2)}
                   </span>
                 </div>
-                <div className="border-t border-slate-100 pt-2 flex justify-between text-slate-600">
-                  <span>Upfront Payment:</span>
+                <div className="border-t border-slate-100 pt-1.5 flex justify-between text-slate-600">
+                  <span>Amount Paid:</span>
                   <span className="font-mono text-emerald-700">
                     {amountPaid > 0 ? `-₹${amountPaid.toFixed(2)}` : "₹0.00"}
                   </span>
                 </div>
                 {amountPaid > totals.grandTotal && (
-                  <div className="flex justify-between font-semibold text-xs text-amber-700 pt-1">
+                  <div className="flex justify-between font-semibold text-xs text-amber-700">
                     <span>Advance Credit:</span>
                     <span className="font-mono">+₹{(amountPaid - totals.grandTotal).toFixed(2)}</span>
                   </div>
                 )}
-                <div className="flex justify-between font-semibold text-xs text-rose-700 pt-1">
-                  <span>Outstanding Payable:</span>
+                <div className="flex justify-between font-semibold text-xs text-rose-700">
+                  <span>Outstanding:</span>
                   <span className="font-mono">₹{outstanding.toFixed(2)}</span>
                 </div>
               </CardContent>
@@ -2180,19 +2327,14 @@ function NewPurchaseModalContent({
           </div>
         </div>
 
-        {/* Destination Summary Bar before Confirmation */}
+        {/* Compact Destination Summary Bar */}
         {stockLocations.length > 0 && (
-          <div className="shrink-0 px-4 sm:px-6 py-2.5 border-t border-emerald-100 bg-emerald-50/70 space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-emerald-900 flex items-center gap-1.5">
+          <div className="shrink-0 px-3.5 sm:px-5 py-2 border-t border-emerald-100 bg-emerald-50/70">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-700">
+              <span className="font-semibold text-emerald-900 inline-flex items-center gap-1 mr-1">
                 <MapPin className="w-3.5 h-3.5 text-[#176B3A]" />
-                Destination Summary:
+                Destinations:
               </span>
-              <span className="text-[11px] text-emerald-700">
-                Immediate inward updates stock at these locations; Pending Receipt saves as preferred only.
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2 text-[11px] text-slate-700">
               {items.map((it, idx) => {
                 const label = it.productName || `Line #${idx + 1}`;
                 const isPurchaseOnlyLine =

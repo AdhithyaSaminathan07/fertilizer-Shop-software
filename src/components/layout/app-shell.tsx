@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { Sidebar } from "./sidebar";
 import { TopNav } from "./top-nav";
 import { MobileDrawer } from "./mobile-drawer";
+import { FloatingBottomNav } from "./floating-bottom-nav";
+import { initPwaInstallListeners } from "./pwa-install-button";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +26,12 @@ export function AppShell({ children }: AppShellProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = React.useState(false);
   const [quickBillOpen, setQuickBillOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isInsideAppShell) {
+      initPwaInstallListeners();
+    }
+  }, [isInsideAppShell]);
 
   // If already inside an AppShell (e.g. from RootLayout), do not render duplicate chrome
   if (isInsideAppShell) {
@@ -59,11 +67,14 @@ export function AppShell({ children }: AppShellProps) {
             onOpenQuickBillModal={() => setQuickBillOpen(true)}
           />
 
-          {/* Page Content Container - scrolls independently */}
-          <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 overscroll-contain min-w-0">
+          {/* Page Content Container - scrolls independently; extra bottom padding for mobile/tablet floating nav */}
+          <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-8 overscroll-contain min-w-0">
             <div className="w-full min-w-0">{children}</div>
           </main>
         </div>
+
+        {/* Floating Bottom Navigation (Mobile & Tablet) */}
+        <FloatingBottomNav />
 
       {/* Reusable Quick Bill Dialog Preview */}
       <Dialog

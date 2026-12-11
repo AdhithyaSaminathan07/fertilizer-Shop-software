@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dropdown } from "@/components/ui/dropdown";
 import { useToast } from "@/components/ui/toast";
+import { PwaInstallButton } from "./pwa-install-button";
 import type { SafeUser } from "@/types/auth";
 
 interface TopNavProps {
@@ -228,6 +229,9 @@ export function TopNav({
             </Badge>
           );
         })()}
+
+        {/* PWA Install Button (hidden when already installed or unsupported) */}
+        <PwaInstallButton />
 
         {/* Quick New Bill Button */}
         <Button
