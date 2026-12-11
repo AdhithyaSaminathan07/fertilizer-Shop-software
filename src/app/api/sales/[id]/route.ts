@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser, hasPermission } from "@/lib/auth";
 import { errorResponse, successResponse } from "@/lib/api-response";
@@ -20,8 +21,8 @@ export async function GET(
   }
 
   const { id } = await params;
-  if (!id) {
-    return errorResponse("Missing sale invoice ID", HTTP_STATUS.BAD_REQUEST);
+  if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+    return errorResponse("Invalid sale invoice ID", HTTP_STATUS.BAD_REQUEST);
   }
 
   try {

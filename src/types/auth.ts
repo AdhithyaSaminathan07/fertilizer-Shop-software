@@ -10,6 +10,16 @@ export const PERMISSIONS = [
   "inventory:manage",
   "inventory:adjust",
   "inventory:approve",
+  "warehouse:view",
+  "warehouse:manage",
+  "warehouse:inward",
+  "warehouse:transfer_create",
+  "warehouse:transfer_approve",
+  "warehouse:transfer_dispatch",
+  "warehouse:transfer_receive",
+  "warehouse:audit",
+  "warehouse:audit_approve",
+  "warehouse:reports",
   "billing:create",
   "billing:view",
   "billing:manage",
@@ -53,6 +63,21 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "inventory:delete", label: "Archive / Delete Inventory", description: "Can deactivate or archive products and categories" },
       { key: "inventory:adjust", label: "Stock Adjustments & Write-offs", description: "Can record stock corrections, damaged goods, and write-offs" },
       { key: "inventory:approve", label: "Approve Stock Reconciliation", description: "Can approve physical stock counts and valuation adjustments" },
+    ],
+  },
+  {
+    name: "Warehouse Management",
+    permissions: [
+      { key: "warehouse:view", label: "View Warehouse", description: "Can view warehouse dashboard, stock, batches, and movements" },
+      { key: "warehouse:manage", label: "Manage Locations", description: "Can create, edit, and activate/deactivate warehouse locations" },
+      { key: "warehouse:inward", label: "Goods Inward (GRN)", description: "Can receive supplier deliveries into warehouses" },
+      { key: "warehouse:transfer_create", label: "Create Transfers", description: "Can create stock transfer requests" },
+      { key: "warehouse:transfer_approve", label: "Approve Transfers", description: "Can approve or cancel stock transfers" },
+      { key: "warehouse:transfer_dispatch", label: "Dispatch Transfers", description: "Can dispatch approved transfers into in-transit" },
+      { key: "warehouse:transfer_receive", label: "Receive Transfers", description: "Can confirm received stock and resolve discrepancies" },
+      { key: "warehouse:audit", label: "Warehouse Stock Audit", description: "Can create and submit warehouse physical stock counts" },
+      { key: "warehouse:audit_approve", label: "Approve Warehouse Audits", description: "Can approve or reject warehouse stock count variances" },
+      { key: "warehouse:reports", label: "Warehouse Reports", description: "Can view warehouse valuation, expiry, and movement reports" },
     ],
   },
   {
@@ -192,7 +217,17 @@ export type AuditAction =
   | "PURCHASE_RETURN_UPDATED"
   | "PURCHASE_RETURN_APPROVED"
   | "PURCHASE_RETURN_REJECTED"
-  | "PURCHASE_RETURN_CANCELLED";
+  | "PURCHASE_RETURN_CANCELLED"
+  | "STOCK_LOCATION_CREATED"
+  | "STOCK_LOCATION_UPDATED"
+  | "STOCK_LOCATION_STATUS_CHANGED"
+  | "TRANSFER_CREATED"
+  | "TRANSFER_APPROVED"
+  | "TRANSFER_DISPATCHED"
+  | "TRANSFER_RECEIVED"
+  | "TRANSFER_DISCREPANCY_RESOLVED"
+  | "TRANSFER_CANCELLED"
+  | "WAREHOUSE_STOCK_MIGRATED";
 
 export interface AuditLogEntry {
   id: string;

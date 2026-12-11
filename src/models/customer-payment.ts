@@ -2,11 +2,12 @@ import mongoose, { Document, Model, Schema } from "mongoose";
 import {
   CustomerPaymentMethod,
   CustomerPaymentStatus,
-  ICustomerPaymentAllocation,
+  CustomerPaymentType,
 } from "@/types/customer";
 
 export interface ICustomerPaymentDocument extends Document {
   paymentNumber: string;
+  paymentType: CustomerPaymentType;
   customerId: mongoose.Types.ObjectId;
   customerSnapshot: {
     name: string;
@@ -15,6 +16,15 @@ export interface ICustomerPaymentDocument extends Document {
   };
   paymentDate: Date;
   amount: number;
+  remainingAdvanceAmount: number;
+  refundedAmount: number;
+  advanceUsage: Array<{
+    saleId: mongoose.Types.ObjectId;
+    invoiceNumber: string;
+    invoiceDate: Date;
+    amountUsed: number;
+    usedAt: Date;
+  }>;
   paymentMethod: CustomerPaymentMethod;
   transactionReference?: string;
   allocations: Array<{
@@ -73,6 +83,12 @@ const CustomerPaymentSchema = new Schema<ICustomerPaymentDocument>(
       uppercase: true,
       index: true,
     },
+    paymentType: {
+      type: String,
+      enum: ["CREDIT_REPAYMENT", "ADVANCE_DEPOSIT"],
+      default: "CREDIT_REPAYMENT",
+      index: true,
+    },
     customerId: {
       type: Schema.Types.ObjectId,
       ref: "Customer",
@@ -94,6 +110,28 @@ const CustomerPaymentSchema = new Schema<ICustomerPaymentDocument>(
       type: Number,
       required: [true, "Payment amount is required"],
       min: [0.01, "Payment amount must be greater than zero"],
+    },
+    remainingAdvanceAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "Remaining advance amount cannot be negative"],
+    },
+    refundedAmount: {
+      type: Number,
+      default: 0,
+      min: [0, "Refunded amount cannot be negative"],
+    },
+    advanceUsage: {
+      type: [
+        {
+          saleId: { type: Schema.Types.ObjectId, ref: "Sale", required: true },
+          invoiceNumber: { type: String, required: true, trim: true },
+          invoiceDate: { type: Date, required: true },
+          amountUsed: { type: Number, required: true, min: 0.01 },
+          usedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
     },
     paymentMethod: {
       type: String,

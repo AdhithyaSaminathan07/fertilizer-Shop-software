@@ -71,6 +71,10 @@ export default function NewPurchaseReturnPage() {
     React.useState<PurchaseReturnSupplierResponse>("CREDIT_NOTE_EXPECTED");
   const [supplierCreditNoteNumber, setSupplierCreditNoteNumber] = React.useState("");
   const [supplierCreditNoteDate, setSupplierCreditNoteDate] = React.useState("");
+  const [stockLocations, setStockLocations] = React.useState<
+    Array<{ id: string; name: string; code: string; type: string }>
+  >([]);
+  const [sourceLocationId, setSourceLocationId] = React.useState("");
   const [generalReason, setGeneralReason] = React.useState<PurchaseReturnReason>("DEFECTIVE");
   const [generalRemarks, setGeneralRemarks] = React.useState("");
 
@@ -84,10 +88,13 @@ export default function NewPurchaseReturnPage() {
     let ignore = false;
     async function fetchPurchasesList() {
       try {
-        const res = await fetch("/api/purchases?limit=50&status=RECEIVED");
+        const res = await fetch("/api/purchases?limit=50");
         const json = await res.json();
         if (!ignore && res.ok) {
-          const list = json.data?.purchases || json.purchases || [];
+          const rawList = json.data?.purchases || json.purchases || [];
+          const list = rawList.filter(
+            (p: any) => p.status === "RECEIVED" || p.status === "PARTIALLY_RECEIVED"
+          );
           setPurchases(list);
           if (list.length > 0 && !selectedPurchaseId) {
             setSelectedPurchaseId(list[0]._id);
@@ -101,6 +108,22 @@ export default function NewPurchaseReturnPage() {
     }
 
     fetchPurchasesList();
+    fetch("/api/warehouse/locations?status=ACTIVE")
+      .then((r) => r.json())
+      .then((json) => {
+        if (!ignore && json.success && Array.isArray(json.data?.locations)) {
+          const locs = json.data.locations.map((l: any) => ({
+            id: String(l.id || l._id || ""),
+            name: l.name,
+            code: l.code,
+            type: l.type,
+          }));
+          setStockLocations(locs);
+          const godown = locs.find((l: any) => l.type === "WAREHOUSE") || locs[0];
+          if (godown?.id) setSourceLocationId((prev) => prev || godown.id);
+        }
+      })
+      .catch(() => {});
     return () => {
       ignore = true;
     };
@@ -239,6 +262,7 @@ export default function NewPurchaseReturnPage() {
         supplierResponse,
         supplierCreditNoteNumber: supplierCreditNoteNumber.trim() || undefined,
         supplierCreditNoteDate: supplierCreditNoteDate || undefined,
+        sourceLocationId: sourceLocationId || undefined,
         generalReason,
         remarks: generalRemarks.trim() || undefined,
         submitForApproval,
@@ -263,7 +287,11 @@ export default function NewPurchaseReturnPage() {
         throw new Error(json.error?.message || json.message || "Failed to create purchase return");
       }
 
-      const returnId = json.data?._id || json.data?.id;
+      const returnId =
+        json.data?.purchaseReturn?.id ||
+        json.data?.purchaseReturn?._id ||
+        json.data?._id ||
+        json.data?.id;
       router.push(`/returns/purchases/${returnId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit purchase return");
@@ -583,6 +611,25 @@ export default function NewPurchaseReturnPage() {
                 </select>
               </div>
             </div>
+
+            {stockLocations.length > 0 && (
+              <div className="p-3 rounded-lg border border-purple-200 bg-purple-50/40">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Source Stock Location (Deduct Returned Goods From) *
+                </label>
+                <select
+                  value={sourceLocationId}
+                  onChange={(e) => setSourceLocationId(e.target.value)}
+                  className="w-full h-9 text-xs rounded-md border border-slate-300 bg-white px-3 py-1 text-slate-800 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                >
+                  {stockLocations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name} ({loc.code}) — {loc.type === "RETAIL" ? "Retail Shop" : "Godown"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

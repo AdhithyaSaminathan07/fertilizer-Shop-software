@@ -4,6 +4,7 @@ import * as React from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import type { StockAdjustmentReason, StockAdjustmentType } from "@/types/inventory";
 
 interface StockAdjustmentDialogProps {
@@ -40,6 +41,7 @@ function StockAdjustmentDialogContent({
   initialType?: StockAdjustmentType;
   initialReason?: StockAdjustmentReason;
 }) {
+  const toast = useToast();
   const [products, setProducts] = React.useState<Array<{ _id: string; name: string; sku: string; currentStock: number; primaryUnit: string }>>([]);
   const [productId, setProductId] = React.useState(initialProductId || "");
   const [batches, setBatches] = React.useState<Array<{ _id: string; batchNumber: string; quantity: number; expiryDate?: string }>>([]);
@@ -147,9 +149,12 @@ function StockAdjustmentDialogContent({
         throw new Error(data.error?.message || data.message || "Failed to record adjustment");
       }
 
+      toast.success("Stock adjustment recorded successfully.");
       onSuccess();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to record adjustment");
+      const msg = err instanceof Error ? err.message : "Failed to record adjustment";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

@@ -1,4 +1,6 @@
+import mongoose from "mongoose";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getCurrentUser, hasPermission } from "@/lib/auth";
 import { errorResponse, successResponse } from "@/lib/api-response";
 import { HTTP_STATUS } from "@/constants/http-status";
@@ -26,11 +28,24 @@ export async function POST(
   }
 
   const { id } = await params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return errorResponse("Invalid stock count session ID", HTTP_STATUS.BAD_REQUEST);
+  }
 
   try {
     const body = await request.json().catch(() => ({}));
-    const action = body.action || "APPROVE";
-    const notes = body.approvalNotes || body.notes || "";
+    const parsed = z
+      .object({
+        action: z.enum(["APPROVE", "REJECT"]).optional().default("APPROVE"),
+        approvalNotes: z.string().trim().max(500).optional(),
+        notes: z.string().trim().max(500).optional(),
+      })
+      .safeParse(body);
+    if (!parsed.success) {
+      return errorResponse(parsed.error.issues.map((i) => i.message).join(", "), HTTP_STATUS.BAD_REQUEST);
+    }
+    const action = parsed.data.action;
+    const notes = parsed.data.approvalNotes || parsed.data.notes || "";
 
     const actor = {
       id: currentUser.id,

@@ -5,9 +5,11 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { motion } from "framer-motion";
 import { Sprout, Eye, EyeOff, Lock, User, AlertCircle, ArrowRight, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 
 function LoginForm() {
   const router = useRouter();
+  const toast = useToast();
   const searchParams = useSearchParams();
   const redirect = searchParams.get("redirect") || "/";
 
@@ -43,16 +45,21 @@ function LoginForm() {
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        setError(data.error || "Authentication failed. Please verify your credentials.");
+        const msg = data.error || "Authentication failed. Please verify your credentials.";
+        setError(msg);
+        toast.error(msg);
         setLoading(false);
         return;
       }
 
       // Successful login
+      toast.success("Signed in successfully.");
       router.push(redirect);
       router.refresh();
     } catch {
-      setError("Unable to connect to server. Please check network connection.");
+      const msg = "Unable to connect to server. Please check network connection.";
+      setError(msg);
+      toast.error(msg);
       setLoading(false);
     }
   };

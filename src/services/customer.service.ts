@@ -1,13 +1,16 @@
 import mongoose from "mongoose";
+import { getNextFormattedNumber, getYearMonthPrefix } from "@/lib/counter";
 import { Customer, ICustomerDocument } from "@/models/customer";
 import { CustomerPayment, ICustomerPaymentDocument } from "@/models/customer-payment";
 import { Sale } from "@/models/sale";
+import { EquipmentRental } from "@/models/equipment-rental";
 import { AuditLog } from "@/models/audit-log";
 import { getShopSettings } from "@/services/settings.service";
 import {
   ICustomerInput,
   CustomerStatus,
   ICustomerRepaymentInput,
+  ICustomerAdvanceInput,
   IKhataLedger,
   IKhataLedgerEntry,
   ICustomerAgingSummary,
@@ -25,25 +28,22 @@ export function round2(val: number): number {
  * Sequential customer repayment voucher number (CPAY-YYYYMM-XXXX)
  */
 export async function generateCustomerPaymentNumber(): Promise<string> {
-  const now = new Date();
-  const yearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const prefix = `CPAY-${yearMonth}-`;
-
-  const lastPayment = await CustomerPayment.findOne(
-    { paymentNumber: { $regex: `^${prefix}` } },
-    { paymentNumber: 1 }
-  ).sort({ paymentNumber: -1 });
-
-  let seq = 1;
-  if (lastPayment && lastPayment.paymentNumber) {
-    const parts = lastPayment.paymentNumber.split("-");
-    const lastSeq = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(lastSeq)) {
-      seq = lastSeq + 1;
-    }
-  }
-
-  return `${prefix}${String(seq).padStart(4, "0")}`;
+  const prefix = getYearMonthPrefix("CPAY");
+  return getNextFormattedNumber({
+    prefix,
+    findMaxExistingSeq: async () => {
+      const lastPayment = await CustomerPayment.findOne(
+        { paymentNumber: { $regex: `^${prefix}` } },
+        { paymentNumber: 1 }
+      )
+        .sort({ paymentNumber: -1 })
+        .lean();
+      if (!lastPayment?.paymentNumber) return 0;
+      const parts = lastPayment.paymentNumber.split("-");
+      const lastSeq = parseInt(parts[parts.length - 1], 10);
+      return isNaN(lastSeq) ? 0 : lastSeq;
+    },
+  });
 }
 
 /**
@@ -85,19 +85,22 @@ export async function createCustomer(
   }
 
   if (userContext) {
-    await AuditLog.create([
-      {
-        userId: new mongoose.Types.ObjectId(userContext.id),
-        userName: userContext.name,
-        action: "CUSTOMER_CREATED",
-        details: {
-          customerId: created._id.toString(),
-          name: created.name,
-          phone: created.phone,
+    await AuditLog.create(
+      [
+        {
+          userId: new mongoose.Types.ObjectId(userContext.id),
+          userName: userContext.name,
+          action: "CUSTOMER_CREATED",
+          details: {
+            customerId: created._id.toString(),
+            name: created.name,
+            phone: created.phone,
+          },
+          timestamp: new Date(),
         },
-        timestamp: new Date(),
-      },
-    ]);
+      ],
+      session ? { session } : undefined
+    );
   }
 
   return created;
@@ -167,10 +170,11 @@ export async function getCustomers(params: {
   search?: string;
   status?: string;
   hasCredit?: boolean;
+  balanceStatus?: "ALL" | "OUTSTANDING" | "PAID";
   page?: number;
   limit?: number;
 }) {
-  const { search, status, hasCredit, page = 1, limit = 20 } = params;
+  const { search, status, hasCredit, balanceStatus, page = 1, limit = 20 } = params;
   const filter: any = {};
 
   if (search && search.trim()) {
@@ -186,8 +190,10 @@ export async function getCustomers(params: {
     filter.status = status;
   }
 
-  if (hasCredit === true) {
+  if (balanceStatus === "OUTSTANDING" || hasCredit === true) {
     filter.outstandingCredit = { $gt: 0 };
+  } else if (balanceStatus === "PAID") {
+    filter.outstandingCredit = { $lte: 0 };
   }
 
   const skip = (page - 1) * limit;
@@ -207,7 +213,10 @@ export async function getCustomers(params: {
           activeCustomers: {
             $sum: { $cond: [{ $eq: ["$status", "ACTIVE"] }, 1, 0] },
           },
+          totalPurchases: { $sum: "$totalPurchases" },
+          totalPaid: { $sum: "$totalPaid" },
           totalOutstandingCredit: { $sum: "$outstandingCredit" },
+          totalAdvanceBalance: { $sum: { $ifNull: ["$advanceBalance", 0] } },
           customersWithCredit: {
             $sum: { $cond: [{ $gt: ["$outstandingCredit", 0] }, 1, 0] },
           },
@@ -219,7 +228,10 @@ export async function getCustomers(params: {
   const stats = statsAgg[0] || {
     totalCustomers: 0,
     activeCustomers: 0,
+    totalPurchases: 0,
+    totalPaid: 0,
     totalOutstandingCredit: 0,
+    totalAdvanceBalance: 0,
     customersWithCredit: 0,
   };
 
@@ -228,7 +240,10 @@ export async function getCustomers(params: {
     summary: {
       totalCustomers: stats.totalCustomers,
       activeCustomers: stats.activeCustomers,
+      totalPurchases: round2(stats.totalPurchases || 0),
+      totalPaid: round2(stats.totalPaid || 0),
       totalOutstandingCredit: round2(stats.totalOutstandingCredit || 0),
+      totalAdvanceBalance: round2(stats.totalAdvanceBalance || 0),
       customersWithCredit: stats.customersWithCredit,
     },
     pagination: {
@@ -629,13 +644,21 @@ export async function reverseCustomerPayment(
       throw new Error("Payment voucher not found");
     }
 
+    if (payment.paymentType === "ADVANCE_DEPOSIT" && (payment.advanceUsage?.length || 0) > 0) {
+      throw new Error(
+        `Cannot reverse advance deposit ${payment.paymentNumber} because part of it has already been applied to invoices. Cancel those invoices first.`
+      );
+    }
+
     const customer = await Customer.findById(payment.customerId).session(session);
     if (!customer) {
       throw new Error("Customer record linked to this payment was not found");
     }
 
     // 1. Restore invoice allocations
+    let settledAllocationsTotal = 0;
     for (const alloc of payment.allocations) {
+      settledAllocationsTotal = round2(settledAllocationsTotal + alloc.allocatedAmount);
       const sale = await Sale.findById(alloc.saleId).session(session);
       if (sale) {
         sale.outstandingAmount = round2(
@@ -647,8 +670,17 @@ export async function reverseCustomerPayment(
     }
 
     // 2. Restore customer balances
-    customer.outstandingCredit = round2(customer.outstandingCredit + payment.amount);
-    customer.totalPaid = Math.max(0, round2(customer.totalPaid - payment.amount));
+    if (payment.paymentType === "ADVANCE_DEPOSIT") {
+      const advancePortion = round2(Math.max(0, payment.amount - settledAllocationsTotal));
+      customer.outstandingCredit = round2(customer.outstandingCredit + settledAllocationsTotal);
+      customer.advanceBalance = Math.max(0, round2((customer.advanceBalance || 0) - advancePortion));
+      customer.totalPaid = Math.max(0, round2(customer.totalPaid - payment.amount));
+      payment.remainingAdvanceAmount = 0;
+      await payment.save({ session });
+    } else {
+      customer.outstandingCredit = round2(customer.outstandingCredit + payment.amount);
+      customer.totalPaid = Math.max(0, round2(customer.totalPaid - payment.amount));
+    }
     await customer.save({ session });
 
     // 4. Audit Log
@@ -1177,4 +1209,787 @@ export async function getCustomerPaymentById(id: string) {
     .populate("createdById", "name username role")
     .populate("reversal.reversedById", "name username role")
     .lean();
+}
+
+/**
+ * Sequential customer advance deposit voucher number (CADV-YYYYMM-XXXX)
+ */
+export async function generateCustomerAdvanceNumber(): Promise<string> {
+  const prefix = getYearMonthPrefix("CADV");
+  return getNextFormattedNumber({
+    prefix,
+    findMaxExistingSeq: async () => {
+      const lastPayment = await CustomerPayment.findOne(
+        { paymentNumber: { $regex: `^${prefix}` } },
+        { paymentNumber: 1 }
+      )
+        .sort({ paymentNumber: -1 })
+        .lean();
+      if (!lastPayment?.paymentNumber) return 0;
+      const parts = lastPayment.paymentNumber.split("-");
+      const lastSeq = parseInt(parts[parts.length - 1], 10);
+      return isNaN(lastSeq) ? 0 : lastSeq;
+    },
+  });
+}
+
+/**
+ * Receive an advance deposit from a customer.
+ * Automatically settles any existing outstanding credit FIFO across unpaid invoices first,
+ * and adds only the remaining amount to Customer.advanceBalance.
+ * Records actual money received once in CustomerPayment (ADVANCE_DEPOSIT) and updates totalPaid.
+ */
+export async function recordCustomerAdvance(
+  input: ICustomerAdvanceInput,
+  userContext: { id: string; name: string }
+): Promise<{
+  payment: ICustomerPaymentDocument;
+  customer: ICustomerDocument;
+  settledOutstanding: number;
+  advanceAdded: number;
+}> {
+  const session = await mongoose.startSession();
+  session.startTransaction();
+
+  try {
+    if (!mongoose.Types.ObjectId.isValid(input.customerId)) {
+      throw new Error("Invalid customer ID");
+    }
+
+    if (input.idempotencyKey && input.idempotencyKey.trim()) {
+      const existing = await CustomerPayment.findOne({
+        idempotencyKey: input.idempotencyKey.trim(),
+      }).session(session);
+      if (existing) {
+        const cust = await Customer.findById(existing.customerId).session(session);
+        const settledExisting = round2(
+          (existing.allocations || []).reduce((s, a) => s + (a.allocatedAmount || 0), 0)
+        );
+        const advAddedExisting = round2(Math.max(0, existing.amount - settledExisting));
+        await session.commitTransaction();
+        return {
+          payment: existing,
+          customer: cust!,
+          settledOutstanding: settledExisting,
+          advanceAdded: advAddedExisting,
+        };
+      }
+    }
+
+    const depositAmount = round2(input.amount);
+    if (depositAmount <= 0) {
+      throw new Error("Advance deposit amount must be greater than zero");
+    }
+
+    const existingCustomer = await Customer.findById(input.customerId).session(session);
+    if (!existingCustomer) {
+      throw new Error("Customer not found");
+    }
+
+    // 1. Automatically settle existing outstanding credit FIFO across oldest unpaid invoices
+    const unpaidSales = await Sale.find({
+      customerId: existingCustomer._id,
+      status: "COMPLETED",
+      $or: [
+        { outstandingAmount: { $gt: 0 } },
+        { outstandingAmount: { $exists: false }, "payment.creditAmount": { $gt: 0 } },
+      ],
+    })
+      .sort({ invoiceDate: 1, createdAt: 1 })
+      .session(session);
+
+    const recordedAllocations: Array<{
+      saleId: mongoose.Types.ObjectId;
+      invoiceNumber: string;
+      invoiceDate: Date;
+      allocatedAmount: number;
+    }> = [];
+
+    let remainingToAllocate = depositAmount;
+    let settledFromInvoices = 0;
+
+    for (const sale of unpaidSales) {
+      if (remainingToAllocate <= 0) break;
+      const invoiceDue = round2(sale.outstandingAmount ?? (sale.payment?.creditAmount || 0));
+      if (invoiceDue <= 0) continue;
+
+      const allocAmt = round2(Math.min(remainingToAllocate, invoiceDue));
+      if (allocAmt <= 0) continue;
+
+      const newOutstanding = round2(invoiceDue - allocAmt);
+      const newRepaid = round2((sale.repaidAmount || 0) + allocAmt);
+
+      const updatedSale = await Sale.findOneAndUpdate(
+        {
+          _id: sale._id,
+          $or: [
+            { outstandingAmount: { $gte: allocAmt } },
+            { outstandingAmount: { $exists: false }, "payment.creditAmount": { $gte: allocAmt } },
+          ],
+        },
+        {
+          $set: {
+            outstandingAmount: newOutstanding,
+            repaidAmount: newRepaid,
+          },
+        },
+        { session, returnDocument: "after" }
+      );
+
+      if (!updatedSale) {
+        throw new Error(
+          `Concurrent update on invoice ${sale.invoiceNumber} while settling credit. Please retry.`
+        );
+      }
+
+      recordedAllocations.push({
+        saleId: sale._id as mongoose.Types.ObjectId,
+        invoiceNumber: sale.invoiceNumber,
+        invoiceDate: sale.invoiceDate,
+        allocatedAmount: allocAmt,
+      });
+
+      settledFromInvoices = round2(settledFromInvoices + allocAmt);
+      remainingToAllocate = round2(remainingToAllocate - allocAmt);
+    }
+
+    // Handle any legacy uninvoiced credit if no unpaid invoices exist
+    const currentCredit = round2(Number(existingCustomer.outstandingCredit ?? 0));
+    const settledCredit =
+      settledFromInvoices > 0
+        ? settledFromInvoices
+        : currentCredit > 0 && unpaidSales.length === 0
+          ? round2(Math.min(depositAmount, currentCredit))
+          : 0;
+    const advanceAdded = round2(Math.max(0, depositAmount - settledCredit));
+
+    const customer = await Customer.findOneAndUpdate(
+      {
+        _id: existingCustomer._id,
+        outstandingCredit: { $gte: settledCredit },
+      },
+      {
+        $inc: {
+          outstandingCredit: -settledCredit,
+          advanceBalance: advanceAdded,
+          totalPaid: depositAmount,
+        },
+      },
+      { session, returnDocument: "after" }
+    );
+
+    if (!customer) {
+      throw new Error("Customer outstanding balance changed concurrently. Please retry.");
+    }
+
+    const paymentNumber = await generateCustomerAdvanceNumber();
+    const paymentDateObj = input.paymentDate ? new Date(input.paymentDate) : new Date();
+    if (Number.isNaN(paymentDateObj.getTime())) {
+      throw new Error("Invalid payment date");
+    }
+
+    const [payment] = await CustomerPayment.create(
+      [
+        {
+          paymentNumber,
+          paymentType: "ADVANCE_DEPOSIT",
+          customerId: customer._id,
+          customerSnapshot: {
+            name: customer.name,
+            phone: customer.phone,
+            village: customer.village,
+          },
+          paymentDate: paymentDateObj,
+          amount: depositAmount,
+          remainingAdvanceAmount: advanceAdded,
+          refundedAmount: 0,
+          advanceUsage: [],
+          paymentMethod: input.paymentMethod,
+          transactionReference: input.transactionReference?.trim() || undefined,
+          allocations: recordedAllocations,
+          notes: input.notes?.trim() || undefined,
+          status: "RECORDED",
+          idempotencyKey: input.idempotencyKey?.trim() || undefined,
+          createdById: new mongoose.Types.ObjectId(userContext.id),
+          createdByName: userContext.name,
+        },
+      ],
+      { session }
+    );
+
+    await AuditLog.create(
+      [
+        {
+          userId: new mongoose.Types.ObjectId(userContext.id),
+          userName: userContext.name,
+          action: "CUSTOMER_ADVANCE_RECEIVED" as any,
+          details: {
+            paymentNumber,
+            customerId: customer._id.toString(),
+            customerName: customer.name,
+            depositAmount,
+            settledOutstanding: settledCredit,
+            advanceAdded,
+            newOutstandingCredit: customer.outstandingCredit,
+            newAdvanceBalance: customer.advanceBalance,
+            paymentMethod: input.paymentMethod,
+            allocationsCount: recordedAllocations.length,
+          },
+          timestamp: new Date(),
+        },
+      ],
+      { session }
+    );
+
+    await session.commitTransaction();
+    return {
+      payment,
+      customer,
+      settledOutstanding: settledCredit,
+      advanceAdded,
+    };
+  } catch (error) {
+    await session.abortTransaction();
+    throw error;
+  } finally {
+    session.endSession();
+  }
+}
+
+function normalizePhoneDigits(phone?: string | null): string {
+  if (!phone) return "";
+  const digits = phone.replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeCustomerNameKey(name?: string | null): string {
+  if (!name) return "";
+  return name.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * Read-only comprehensive Customer Profile aggregation:
+ * - Customer details & summary
+ * - Normal product Purchase History (excludes EQUIPMENT_RENTAL invoices)
+ * - Safely matched Equipment Rental History (phone first, unique exact name fallback; flags ambiguous)
+ * - Payments & per-invoice allocations + unallocated amounts
+ * - Chronological Activity Timeline (newest first)
+ */
+export async function getCustomerFullProfile(customerId: string) {
+  if (!mongoose.Types.ObjectId.isValid(customerId)) {
+    return null;
+  }
+
+  const customer = await Customer.findById(customerId).lean();
+  if (!customer) {
+    return null;
+  }
+
+  const [allSales, rawPayments, allCustomersLite, allRentals] = await Promise.all([
+    Sale.find({ customerId: customer._id })
+      .sort({ invoiceDate: -1, createdAt: -1 })
+      .lean(),
+    CustomerPayment.find({ customerId: customer._id })
+      .sort({ paymentDate: -1, createdAt: -1 })
+      .lean(),
+    Customer.find({}).select("name phone").lean(),
+    EquipmentRental.find({})
+      .sort({ issueDate: -1, createdAt: -1 })
+      .lean(),
+  ]);
+
+  // 1. Purchase History (normal product bills only — exclude EQUIPMENT_RENTAL)
+  const productSales = allSales.filter(
+    (s: any) => s.invoiceType !== "EQUIPMENT_RENTAL"
+  );
+
+  const purchases = productSales.map((s: any) => {
+    const advanceApplied = round2(Number(s.payment?.advanceApplied ?? 0));
+    const amountPaid = round2(
+      Number(s.payment?.totalPaid ?? 0) + Number(s.repaidAmount ?? 0)
+    );
+    const settledTotal = round2(advanceApplied + amountPaid);
+    const balanceDue =
+      s.status === "CANCELLED"
+        ? 0
+        : round2(
+            s.outstandingAmount !== undefined
+              ? Number(s.outstandingAmount)
+              : Math.max(0, Number(s.grandTotal ?? 0) - settledTotal)
+          );
+    const paymentStatus =
+      s.status === "CANCELLED"
+        ? "CANCELLED"
+        : balanceDue <= 0
+          ? "PAID"
+          : settledTotal > 0
+            ? "PARTIAL"
+            : "UNPAID";
+
+    return {
+      id: s._id.toString(),
+      invoiceNumber: s.invoiceNumber,
+      invoiceDate: s.invoiceDate,
+      status: s.status,
+      items: (s.items || []).map((it: any) => ({
+        name: it.productSnapshot?.name || "Product",
+        sku: it.productSnapshot?.sku || "",
+        quantity: it.quantity,
+        unit: it.unit || it.productSnapshot?.primaryUnit || "PCS",
+        unitSellingPrice: it.unitSellingPrice,
+        total: it.total,
+      })),
+      grandTotal: round2(Number(s.grandTotal ?? 0)),
+      advanceApplied,
+      amountPaid,
+      balanceDue,
+      paymentMethod: s.payment?.method || "CASH",
+      paymentStatus,
+      cancelledAt: s.cancelledAt,
+      cancellationReason: s.cancellationReason,
+    };
+  });
+
+  // Open invoices eligible for credit payment dialog (both product & rental invoices)
+  const openInvoices = allSales
+    .filter(
+      (s: any) =>
+        s.status === "COMPLETED" &&
+        Number(s.outstandingAmount ?? 0) > 0
+    )
+    .map((s: any) => ({
+      _id: s._id.toString(),
+      invoiceNumber: s.invoiceNumber,
+      invoiceDate: s.invoiceDate,
+      invoiceType: s.invoiceType || "PRODUCT",
+      grandTotal: round2(Number(s.grandTotal ?? 0)),
+      outstandingAmount: round2(Number(s.outstandingAmount ?? 0)),
+    }));
+
+  // 2. Match Equipment Rentals safely without mutating DB records
+  const phoneCounts = new Map<string, number>();
+  const nameCounts = new Map<string, number>();
+  for (const c of allCustomersLite as any[]) {
+    const p = normalizePhoneDigits(c.phone);
+    const n = normalizeCustomerNameKey(c.name);
+    if (p) phoneCounts.set(p, (phoneCounts.get(p) || 0) + 1);
+    if (n) nameCounts.set(n, (nameCounts.get(n) || 0) + 1);
+  }
+
+  const targetPhone = normalizePhoneDigits(customer.phone);
+  const targetName = normalizeCustomerNameKey(customer.name);
+  const matchedRawRentals: any[] = [];
+  const ambiguousRentals: Array<{
+    id: string;
+    rentalNumber: string;
+    customerName: string;
+    customerPhone?: string;
+    reason: string;
+  }> = [];
+
+  for (const r of allRentals as any[]) {
+    const rPhone = normalizePhoneDigits(r.customerPhone);
+    const rName = normalizeCustomerNameKey(r.customerName);
+
+    if (rPhone) {
+      if (targetPhone && rPhone === targetPhone) {
+        if ((phoneCounts.get(targetPhone) || 0) === 1) {
+          matchedRawRentals.push(r);
+        } else {
+          ambiguousRentals.push({
+            id: r._id.toString(),
+            rentalNumber: r.rentalNumber,
+            customerName: r.customerName,
+            customerPhone: r.customerPhone,
+            reason: "Multiple customer profiles share this phone number",
+          });
+        }
+      }
+    } else if (rName && targetName && rName === targetName) {
+      if ((nameCounts.get(targetName) || 0) === 1) {
+        matchedRawRentals.push(r);
+      } else {
+        ambiguousRentals.push({
+          id: r._id.toString(),
+          rentalNumber: r.rentalNumber,
+          customerName: r.customerName,
+          reason: "Rental has no phone number and multiple customers share this exact name",
+        });
+      }
+    }
+  }
+
+  // Hydrate linked invoices for matched rentals
+  const rentalSaleIds = matchedRawRentals
+    .map((r) => r.invoiceId)
+    .filter((id) => id && mongoose.Types.ObjectId.isValid(id));
+  const rentalSales =
+    rentalSaleIds.length > 0
+      ? await Sale.find({ _id: { $in: rentalSaleIds } })
+          .select("invoiceNumber status grandTotal payment.totalPaid repaidAmount outstandingAmount")
+          .lean()
+      : [];
+  const rentalSaleMap = new Map<string, any>();
+  for (const rs of rentalSales as any[]) {
+    rentalSaleMap.set(rs._id.toString(), rs);
+  }
+
+  const rentals = matchedRawRentals.map((r: any) => {
+    const items =
+      Array.isArray(r.items) && r.items.length > 0
+        ? r.items.map((it: any) => ({
+            equipmentId: it.equipmentId?.toString() || "",
+            equipmentSnapshot: it.equipmentSnapshot || { name: "Equipment" },
+            dailyRate: round2(Number(it.dailyRate ?? 0)),
+            returnDate: it.returnDate,
+            returnCondition: it.returnCondition,
+            rentalDays: it.rentalDays,
+            rentalAmount: it.rentalAmount,
+          }))
+        : [
+            {
+              equipmentId: r.equipmentId?.toString() || "",
+              equipmentSnapshot: r.equipmentSnapshot || { name: "Equipment" },
+              dailyRate: round2(Number(r.dailyRate ?? 0)),
+              returnDate: r.returnDate,
+              returnCondition: r.returnCondition,
+              rentalDays: r.rentalDays,
+              rentalAmount: r.totalAmount,
+            },
+          ];
+
+    const linkedSale = r.invoiceId ? rentalSaleMap.get(r.invoiceId.toString()) : null;
+    const hasActiveInvoice = Boolean(linkedSale && linkedSale.status !== "CANCELLED");
+    const totalAmount =
+      r.status === "RETURNED" ? round2(Number(r.totalAmount ?? 0)) : 0;
+    const invoiceTotalPaid = hasActiveInvoice
+      ? round2(
+          Number(linkedSale.payment?.totalPaid ?? 0) +
+            Number(linkedSale.repaidAmount ?? 0)
+        )
+      : 0;
+    const invoiceOutstanding =
+      r.status !== "RETURNED"
+        ? 0
+        : hasActiveInvoice
+          ? round2(
+              linkedSale.outstandingAmount !== undefined
+                ? Number(linkedSale.outstandingAmount)
+                : Math.max(0, Number(linkedSale.grandTotal ?? 0) - invoiceTotalPaid)
+            )
+          : totalAmount;
+
+    return {
+      id: r._id.toString(),
+      _id: r._id.toString(),
+      rentalNumber: r.rentalNumber,
+      customerName: r.customerName,
+      customerPhone: r.customerPhone,
+      issueDate: r.issueDate,
+      returnDate: r.returnDate,
+      status: r.status,
+      dailyRate: round2(Number(r.dailyRate ?? 0)),
+      rentalDays: r.rentalDays,
+      totalAmount,
+      returnCondition: r.returnCondition,
+      items,
+      invoiceId: linkedSale ? linkedSale._id.toString() : r.invoiceId?.toString(),
+      invoiceNumber: linkedSale?.invoiceNumber || r.invoiceNumber,
+      invoiceStatus: linkedSale?.status,
+      invoiceTotalPaid,
+      invoiceOutstanding,
+      notes: r.notes,
+    };
+  });
+
+  // 3. Payments, Allocations & Advance Deposits
+  const payments = (rawPayments as any[])
+    .filter((p) => p.paymentType !== "ADVANCE_DEPOSIT")
+    .map((p) => {
+      const allocations = (p.allocations || []).map((a: any) => ({
+        saleId: a.saleId?.toString() || "",
+        invoiceNumber: a.invoiceNumber,
+        invoiceDate: a.invoiceDate,
+        allocatedAmount: round2(Number(a.allocatedAmount ?? 0)),
+      }));
+      const allocatedTotal = round2(
+        allocations.reduce((sum: number, a: any) => sum + a.allocatedAmount, 0)
+      );
+      const amount = round2(Number(p.amount ?? 0));
+      const unallocatedAmount = Math.max(0, round2(amount - allocatedTotal));
+
+      return {
+        id: p._id.toString(),
+        paymentNumber: p.paymentNumber,
+        paymentType: p.paymentType || "CREDIT_REPAYMENT",
+        paymentDate: p.paymentDate,
+        amount,
+        paymentMethod: p.paymentMethod,
+        transactionReference: p.transactionReference,
+        status: p.status,
+        allocations,
+        allocatedTotal,
+        unallocatedAmount,
+        notes: p.notes,
+        reversal: p.reversal,
+      };
+    });
+
+  const advanceDeposits = (rawPayments as any[])
+    .filter((p) => p.paymentType === "ADVANCE_DEPOSIT")
+    .map((p) => {
+      const amount = round2(Number(p.amount ?? 0));
+      const allocations = (p.allocations || []).map((a: any) => ({
+        saleId: a.saleId?.toString() || "",
+        invoiceNumber: a.invoiceNumber,
+        invoiceDate: a.invoiceDate,
+        allocatedAmount: round2(Number(a.allocatedAmount ?? 0)),
+      }));
+      const settledOutstandingAmount = round2(
+        allocations.reduce((sum: number, a: any) => sum + a.allocatedAmount, 0)
+      );
+      const advanceCreditedAmount = Math.max(
+        0,
+        round2(amount - settledOutstandingAmount)
+      );
+      const remainingAdvanceAmount = round2(Number(p.remainingAdvanceAmount ?? 0));
+      const refundedAmount = round2(Number(p.refundedAmount ?? 0));
+      const amountUsed = Math.max(
+        0,
+        round2(advanceCreditedAmount - remainingAdvanceAmount - refundedAmount)
+      );
+      const advanceUsage = (p.advanceUsage || []).map((u: any) => ({
+        saleId: u.saleId?.toString() || "",
+        invoiceNumber: u.invoiceNumber,
+        invoiceDate: u.invoiceDate,
+        amountUsed: round2(Number(u.amountUsed ?? 0)),
+        usedAt: u.usedAt || u.invoiceDate,
+      }));
+
+      return {
+        id: p._id.toString(),
+        paymentNumber: p.paymentNumber,
+        paymentDate: p.paymentDate,
+        amount,
+        settledOutstandingAmount,
+        advanceCreditedAmount,
+        amountUsed,
+        remainingAdvanceAmount,
+        refundedAmount,
+        paymentMethod: p.paymentMethod,
+        transactionReference: p.transactionReference,
+        status: p.status,
+        allocations,
+        advanceUsage,
+        notes: p.notes,
+      };
+    });
+
+  const counterPayments = allSales
+    .filter((s: any) => s.status === "COMPLETED" && Number(s.payment?.totalPaid ?? 0) > 0)
+    .map((s: any) => ({
+      id: `counter-${s._id.toString()}`,
+      saleId: s._id.toString(),
+      invoiceNumber: s.invoiceNumber,
+      invoiceType: s.invoiceType || "PRODUCT",
+      paymentDate: s.invoiceDate,
+      amount: round2(Number(s.payment?.totalPaid ?? 0)),
+      paymentMethod: s.payment?.method || "CASH",
+      transactionReference: s.payment?.upiReference || undefined,
+      remainingBalance: round2(Number(s.outstandingAmount ?? 0)),
+    }));
+
+  // 4. Summary Metrics
+  const completedProductBills = purchases.filter((p) => p.status === "COMPLETED");
+  const totalProductPurchases = round2(
+    completedProductBills.reduce((sum, p) => sum + p.grandTotal, 0)
+  );
+  const totalRentalCharges = round2(
+    rentals
+      .filter((r) => r.status === "RETURNED" && r.invoiceStatus !== "CANCELLED")
+      .reduce((sum, r) => sum + r.totalAmount, 0)
+  );
+
+  const summary = {
+    totalPurchases: totalProductPurchases > 0 || rentals.length > 0
+      ? totalProductPurchases
+      : round2(Number(customer.totalPurchases ?? 0)),
+    totalRentalCharges,
+    totalPaid: round2(Number(customer.totalPaid ?? 0)),
+    outstandingBalance: round2(Number(customer.outstandingCredit ?? 0)),
+    availableAdvance: round2(Number((customer as any).advanceBalance ?? 0)),
+    billCount: completedProductBills.length,
+    rentalCount: rentals.length,
+  };
+
+  // 5. Chronological Activity Timeline (Newest first)
+  const activityTimeline: Array<{
+    id: string;
+    category: "PURCHASE" | "RENTAL" | "PAYMENT";
+    type:
+      | "PURCHASE"
+      | "RENTAL_ISSUED"
+      | "RENTAL_RETURNED"
+      | "PAYMENT"
+      | "INVOICE_CANCELLED";
+    title: string;
+    description: string;
+    amount?: number;
+    referenceNumber?: string;
+    linkHref?: string;
+    rentalId?: string;
+    timestamp: string;
+    status?: string;
+  }> = [];
+
+  for (const p of purchases) {
+    activityTimeline.push({
+      id: `sale-${p.id}`,
+      category: "PURCHASE",
+      type: "PURCHASE",
+      title: `Purchase Bill ${p.invoiceNumber}`,
+      description: `${p.items.length} ${p.items.length === 1 ? "item" : "items"} • ${p.paymentMethod}`,
+      amount: p.grandTotal,
+      referenceNumber: p.invoiceNumber,
+      linkHref: `/billing/${p.id}`,
+      timestamp: new Date(p.invoiceDate).toISOString(),
+      status: p.paymentStatus,
+    });
+    if (p.status === "CANCELLED" && p.cancelledAt) {
+      activityTimeline.push({
+        id: `sale-cancel-${p.id}`,
+        category: "PURCHASE",
+        type: "INVOICE_CANCELLED",
+        title: `Invoice Cancelled (${p.invoiceNumber})`,
+        description: p.cancellationReason || "Purchase invoice cancelled",
+        amount: p.grandTotal,
+        referenceNumber: p.invoiceNumber,
+        linkHref: `/billing/${p.id}`,
+        timestamp: new Date(p.cancelledAt).toISOString(),
+        status: "CANCELLED",
+      });
+    }
+  }
+
+  for (const r of rentals) {
+    const eqNames = r.items.map((it: any) => it.equipmentSnapshot.name).join(", ");
+    activityTimeline.push({
+      id: `rental-issue-${r.id}`,
+      category: "RENTAL",
+      type: "RENTAL_ISSUED",
+      title: `Equipment Rented (${r.rentalNumber})`,
+      description: `${eqNames} • ₹${r.dailyRate}/day`,
+      amount: r.dailyRate,
+      referenceNumber: r.rentalNumber,
+      rentalId: r.id,
+      timestamp: new Date(r.issueDate).toISOString(),
+      status: "ACTIVE",
+    });
+
+    if (r.status === "RETURNED" && r.returnDate) {
+      activityTimeline.push({
+        id: `rental-return-${r.id}`,
+        category: "RENTAL",
+        type: "RENTAL_RETURNED",
+        title: `Equipment Returned (${r.rentalNumber})`,
+        description: `${r.rentalDays ?? 1} day(s) • ${
+          r.invoiceNumber ? `Invoice ${r.invoiceNumber}` : "Pending Bill"
+        }`,
+        amount: r.totalAmount,
+        referenceNumber: r.invoiceNumber || r.rentalNumber,
+        linkHref: r.invoiceId ? `/billing/${r.invoiceId}` : undefined,
+        rentalId: r.id,
+        timestamp: new Date(r.returnDate).toISOString(),
+        status: "RETURNED",
+      });
+    }
+  }
+
+  for (const pay of payments) {
+    activityTimeline.push({
+      id: `cpay-${pay.id}`,
+      category: "PAYMENT",
+      type: "PAYMENT",
+      title: `Payment Received (${pay.paymentNumber})`,
+      description: `${pay.paymentMethod}${
+        pay.transactionReference ? ` • Ref: ${pay.transactionReference}` : ""
+      }${
+        pay.allocations.length > 0
+          ? ` • Applied to ${pay.allocations.map((a: any) => a.invoiceNumber).join(", ")}`
+          : ""
+      }`,
+      amount: pay.amount,
+      referenceNumber: pay.paymentNumber,
+      timestamp: new Date(pay.paymentDate).toISOString(),
+      status: pay.status,
+    });
+  }
+
+  for (const adv of advanceDeposits) {
+    activityTimeline.push({
+      id: `cadv-${adv.id}`,
+      category: "PAYMENT",
+      type: "PAYMENT",
+      title: `Advance Deposit (${adv.paymentNumber})`,
+      description: `${adv.paymentMethod}${
+        adv.transactionReference ? ` • Ref: ${adv.transactionReference}` : ""
+      } • Remaining: ₹${adv.remainingAdvanceAmount.toFixed(2)}`,
+      amount: adv.amount,
+      referenceNumber: adv.paymentNumber,
+      timestamp: new Date(adv.paymentDate).toISOString(),
+      status: adv.status,
+    });
+    for (const usage of adv.advanceUsage) {
+      activityTimeline.push({
+        id: `cadv-use-${adv.id}-${usage.saleId}`,
+        category: "PAYMENT",
+        type: "PAYMENT",
+        title: `Advance Applied (${usage.invoiceNumber})`,
+        description: `Adjusted from deposit ${adv.paymentNumber}`,
+        amount: usage.amountUsed,
+        referenceNumber: usage.invoiceNumber,
+        linkHref: `/billing/${usage.saleId}`,
+        timestamp: new Date(usage.usedAt || usage.invoiceDate).toISOString(),
+        status: "APPLIED",
+      });
+    }
+  }
+
+  for (const cp of counterPayments) {
+    activityTimeline.push({
+      id: cp.id,
+      category: "PAYMENT",
+      type: "PAYMENT",
+      title: `Invoice Counter Payment (${cp.invoiceNumber})`,
+      description: `${cp.paymentMethod}${
+        cp.transactionReference ? ` • Ref: ${cp.transactionReference}` : ""
+      }`,
+      amount: cp.amount,
+      referenceNumber: cp.invoiceNumber,
+      linkHref: `/billing/${cp.saleId}`,
+      timestamp: new Date(cp.paymentDate).toISOString(),
+      status: "RECORDED",
+    });
+  }
+
+  activityTimeline.sort(
+    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  );
+
+  return {
+    customer: {
+      ...customer,
+      id: customer._id.toString(),
+      _id: customer._id.toString(),
+    },
+    summary,
+    purchases,
+    rentals,
+    ambiguousRentals,
+    payments,
+    advanceDeposits,
+    counterPayments,
+    openInvoices,
+    activityTimeline,
+  };
 }

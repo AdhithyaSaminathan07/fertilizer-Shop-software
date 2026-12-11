@@ -28,6 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import { useToast } from "@/components/ui/toast";
 import {
   Table,
   TableHeader,
@@ -39,6 +40,7 @@ import {
 import type { ISupplier, SupplierStatus } from "@/types/supplier";
 
 export function SupplierManager() {
+  const toast = useToast();
   const [suppliers, setSuppliers] = useState<ISupplier[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -178,11 +180,14 @@ export function SupplierManager() {
 
         const data = await res.json();
         if (!res.ok || !data.success) {
-          setFormError(data.error || "Failed to create supplier");
+          const msg = data.error || "Failed to create supplier";
+          setFormError(msg);
+          toast.error(msg);
           return;
         }
 
         setIsAddOpen(false);
+        toast.success(`Supplier "${formName}" created.`);
         resetForm();
         setRefreshKey((k) => k + 1);
       } catch {
@@ -223,11 +228,14 @@ export function SupplierManager() {
 
         const data = await res.json();
         if (!res.ok || !data.success) {
-          setFormError(data.error || "Failed to update supplier");
+          const msg = data.error || "Failed to update supplier";
+          setFormError(msg);
+          toast.error(msg);
           return;
         }
 
         setIsEditOpen(false);
+        toast.success(`Supplier "${formName}" updated.`);
         resetForm();
         setRefreshKey((k) => k + 1);
       } catch {
@@ -249,12 +257,16 @@ export function SupplierManager() {
 
         const data = await res.json();
         if (!res.ok || !data.success) {
-          setFormError(data.error || "Failed to archive supplier");
+          const msg = data.error || "Failed to archive supplier";
+          setFormError(msg);
+          toast.error(msg);
           return;
         }
 
+        const archivedName = selectedSupplier.name;
         setIsArchiveOpen(false);
         setSelectedSupplier(null);
+        toast.success(`Supplier "${archivedName}" archived.`);
         setRefreshKey((k) => k + 1);
       } catch {
         setFormError("A network error occurred while archiving the supplier");

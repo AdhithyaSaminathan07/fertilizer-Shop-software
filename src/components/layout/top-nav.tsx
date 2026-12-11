@@ -17,6 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dropdown } from "@/components/ui/dropdown";
+import { useToast } from "@/components/ui/toast";
 import type { SafeUser } from "@/types/auth";
 
 interface TopNavProps {
@@ -30,18 +31,30 @@ export function TopNav({
   onOpenQuickBillModal,
 }: TopNavProps) {
   const router = useRouter();
-  const [dbStatus, setDbStatus] = React.useState<"healthy" | "connecting" | "offline">("healthy");
+  const toast = useToast();
+  const [dbStatus, setDbStatus] = React.useState<"healthy" | "connecting" | "offline">("connecting");
+  const [appEnv, setAppEnv] = React.useState<string>("");
+  const [dbName, setDbName] = React.useState<string>("");
   const [currentUser, setCurrentUser] = React.useState<SafeUser | null>(null);
 
   React.useEffect(() => {
-    // Check real health check endpoint from Phase 1
+    // Check real health check endpoint
     fetch("/api/health", { credentials: "same-origin" })
       .then((res) => res.json())
       .then((data) => {
-        if (data?.success && data?.data?.status === "healthy") {
+        const health = data?.data;
+        if (health?.environment) {
+          setAppEnv(String(health.environment).toLowerCase());
+        }
+        if (health?.database?.name) {
+          setDbName(String(health.database.name));
+        }
+        if (data?.success && health?.status === "healthy" && health?.database?.connected) {
           setDbStatus("healthy");
-        } else {
+        } else if (health?.database?.status === "connecting") {
           setDbStatus("connecting");
+        } else {
+          setDbStatus("offline");
         }
       })
       .catch(() => {
@@ -65,6 +78,7 @@ export function TopNav({
         method: "POST",
         credentials: "same-origin",
       });
+      toast.info("Signed out.");
       router.push("/login");
       router.refresh();
     } catch {
@@ -178,14 +192,42 @@ export function TopNav({
         </div>
 
         {/* System & DB Status Pill */}
-        <Badge
-          variant={dbStatus === "healthy" ? "agri" : dbStatus === "connecting" ? "warning" : "danger"}
-          size="sm"
-          dot
-          className="hidden xl:inline-flex"
-        >
-          {dbStatus === "healthy" ? "MongoDB Live" : dbStatus === "connecting" ? "Connecting" : "Offline"}
-        </Badge>
+        {(() => {
+          const isStaging = appEnv === "staging";
+          const isProd = appEnv === "production";
+          const envLabel = isStaging
+            ? "Staging"
+            : isProd
+            ? "Production"
+            : appEnv
+            ? appEnv.charAt(0).toUpperCase() + appEnv.slice(1)
+            : "Environment";
+
+          let variant: "agri" | "warning" | "danger" = "warning";
+          let label = "Connecting...";
+
+          if (dbStatus === "healthy") {
+            variant = isStaging ? "warning" : "agri";
+            label = dbName ? `${envLabel} • ${dbName}` : `${envLabel} • Connected`;
+          } else if (dbStatus === "offline") {
+            variant = "danger";
+            label = `${envLabel} • Disconnected`;
+          } else {
+            variant = "warning";
+            label = `${envLabel} • Connecting`;
+          }
+
+          return (
+            <Badge
+              variant={variant}
+              size="sm"
+              dot
+              className="hidden sm:inline-flex"
+            >
+              {label}
+            </Badge>
+          );
+        })()}
 
         {/* Quick New Bill Button */}
         <Button

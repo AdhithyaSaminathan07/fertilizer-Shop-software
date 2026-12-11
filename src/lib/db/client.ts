@@ -96,3 +96,55 @@ export async function connectDB(): Promise<typeof mongoose> {
 
   return cached.conn;
 }
+
+export interface TransactionSupportDiagnostic {
+  transactionsSupported: boolean;
+  topology: "replica_set" | "sharded" | "standalone" | "unknown";
+  replicaSetName?: string;
+  message: string;
+}
+
+/**
+ * Safe read-only diagnostic verifying whether the active MongoDB deployment supports
+ * multi-document ACID transactions (requires Replica Set or Sharded Cluster).
+ */
+export async function checkTransactionSupport(): Promise<TransactionSupportDiagnostic> {
+  if (!isDatabaseConnected() || !mongoose.connection.db) {
+    return {
+      transactionsSupported: false,
+      topology: "unknown",
+      message: "Database is not connected.",
+    };
+  }
+
+  try {
+    const hello = await mongoose.connection.db.admin().command({ hello: 1 });
+    if (hello?.setName) {
+      return {
+        transactionsSupported: true,
+        topology: "replica_set",
+        replicaSetName: String(hello.setName),
+        message: `Replica set '${hello.setName}' active; multi-document transactions supported.`,
+      };
+    }
+    if (hello?.msg === "isdbgrid") {
+      return {
+        transactionsSupported: true,
+        topology: "sharded",
+        message: "Sharded cluster active; multi-document transactions supported.",
+      };
+    }
+    return {
+      transactionsSupported: false,
+      topology: "standalone",
+      message:
+        "Standalone MongoDB detected. Multi-document stock/financial transactions require a Replica Set (e.g. MongoDB Atlas or local mongod with --replSet).",
+    };
+  } catch {
+    return {
+      transactionsSupported: false,
+      topology: "unknown",
+      message: "Unable to query MongoDB topology (admin hello command restricted or failed).",
+    };
+  }
+}

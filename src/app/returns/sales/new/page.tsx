@@ -58,6 +58,13 @@ export default function NewSalesReturnPage() {
 
   const [refundMethod, setRefundMethod] = React.useState<SalesReturnRefundMethod>("CASH");
   const [refundReference, setRefundReference] = React.useState("");
+  const [stockDisposition, setStockDisposition] = React.useState<
+    "RESTOCK_TO_LOCATION" | "DAMAGED_NOT_RESALABLE"
+  >("RESTOCK_TO_LOCATION");
+  const [stockLocations, setStockLocations] = React.useState<
+    Array<{ id: string; name: string; code: string; type: string }>
+  >([]);
+  const [destinationLocationId, setDestinationLocationId] = React.useState("");
   const [generalReason, setGeneralReason] = React.useState<SalesReturnReason>("DAMAGED");
   const [generalRemarks, setGeneralRemarks] = React.useState("");
 
@@ -85,6 +92,22 @@ export default function NewSalesReturnPage() {
       }
     }
     fetchSalesList();
+    fetch("/api/warehouse/locations?status=ACTIVE")
+      .then((r) => r.json())
+      .then((json) => {
+        if (!ignore && json.success && Array.isArray(json.data?.locations)) {
+          const locs = json.data.locations.map((l: any) => ({
+            id: String(l.id || l._id || ""),
+            name: l.name,
+            code: l.code,
+            type: l.type,
+          }));
+          setStockLocations(locs);
+          const retail = locs.find((l: any) => l.type === "RETAIL") || locs[0];
+          if (retail?.id) setDestinationLocationId((prev) => prev || retail.id);
+        }
+      })
+      .catch(() => {});
     return () => {
       ignore = true;
     };
@@ -199,6 +222,11 @@ export default function NewSalesReturnPage() {
         submitForApproval,
         refundMethod,
         refundReference: refundReference.trim() || undefined,
+        stockDisposition,
+        destinationLocationId:
+          stockDisposition === "RESTOCK_TO_LOCATION" && destinationLocationId
+            ? destinationLocationId
+            : undefined,
         generalReason,
         remarks: generalRemarks.trim() || undefined,
         items: selectedItems.map((it) => ({
@@ -284,8 +312,8 @@ export default function NewSalesReturnPage() {
               >
                 {sales.map((s) => (
                   <option key={s._id} value={s._id}>
-                    {s.saleNumber} — {s.customerSnapshot?.name || "Customer"} (₹
-                    {s.grandTotal.toLocaleString("en-IN")})
+                    {(s as any).invoiceNumber || s.saleNumber} — {s.customerSnapshot?.name || "Customer"} (₹
+                    {((s as any).grandTotal ?? 0).toLocaleString("en-IN")})
                   </option>
                 ))}
               </select>
@@ -498,6 +526,40 @@ export default function NewSalesReturnPage() {
                   <option value="OTHER">Other Reason</option>
                 </select>
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3 rounded-lg border border-emerald-200 bg-emerald-50/40">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Physical Stock Disposition
+                </label>
+                <select
+                  value={stockDisposition}
+                  onChange={(e) => setStockDisposition(e.target.value as any)}
+                  className="w-full text-sm border border-slate-300 rounded-md p-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="RESTOCK_TO_LOCATION">Restock as Resalable Inventory</option>
+                  <option value="DAMAGED_NOT_RESALABLE">Damaged / Not Resalable (Do Not Restock)</option>
+                </select>
+              </div>
+              {stockDisposition === "RESTOCK_TO_LOCATION" && stockLocations.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Restock Destination Location
+                  </label>
+                  <select
+                    value={destinationLocationId}
+                    onChange={(e) => setDestinationLocationId(e.target.value)}
+                    className="w-full text-sm border border-slate-300 rounded-md p-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    {stockLocations.map((loc) => (
+                      <option key={loc.id} value={loc.id}>
+                        {loc.name} ({loc.code}) — {loc.type === "RETAIL" ? "Retail Shop" : "Godown"}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div>

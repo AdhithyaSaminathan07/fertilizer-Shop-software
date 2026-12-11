@@ -264,6 +264,11 @@ export default function SaleInvoiceDetailPage({ params }: PageProps) {
             <div className="font-bold text-xs text-gray-900">
               Payment Method: <span className="text-emerald-800">{sale.payment.method}</span>
             </div>
+            {(sale.payment.advanceApplied || 0) > 0 && (
+              <div className="font-semibold text-emerald-700 mt-0.5">
+                Advance Applied: ₹{(sale.payment.advanceApplied || 0).toFixed(2)}
+              </div>
+            )}
             <div className="text-gray-600 mt-0.5">
               Cash: ₹{sale.payment.cashAmount.toFixed(2)} | UPI: ₹{sale.payment.upiAmount.toFixed(2)}
             </div>
@@ -272,7 +277,7 @@ export default function SaleInvoiceDetailPage({ params }: PageProps) {
             )}
             {sale.payment.creditAmount > 0 && (
               <div className="font-bold text-amber-800 mt-0.5">
-                Khata Credit Extended: ₹{sale.payment.creditAmount.toFixed(2)}
+                Outstanding Credit: ₹{sale.payment.creditAmount.toFixed(2)}
               </div>
             )}
           </div>
@@ -374,6 +379,28 @@ export default function SaleInvoiceDetailPage({ params }: PageProps) {
                 ₹{sale.grandTotal.toFixed(2)}
               </span>
             </div>
+            {(sale.payment.advanceApplied || 0) > 0 && (
+              <>
+                <div className="flex justify-between text-emerald-700 pt-1 border-t border-gray-200">
+                  <span>Advance Applied:</span>
+                  <span className="font-semibold">
+                    -₹{(sale.payment.advanceApplied || 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-gray-700">
+                  <span>Additional Payment Received:</span>
+                  <span className="font-semibold">
+                    ₹{(sale.payment.totalPaid || 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-amber-800 font-semibold">
+                  <span>Outstanding Amount:</span>
+                  <span>
+                    ₹{(sale.outstandingAmount ?? sale.payment.creditAmount ?? 0).toFixed(2)}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         </div>
 

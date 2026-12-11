@@ -6,6 +6,8 @@ export interface IStockCountSessionDocument extends Document {
   title: string;
   status: StockCountStatus;
   notes?: string;
+  locationId?: mongoose.Types.ObjectId;
+  locationName?: string;
   categoryIds?: mongoose.Types.ObjectId[];
   items: IStockCountItem[];
   createdById: mongoose.Types.ObjectId;
@@ -63,6 +65,15 @@ const StockCountSessionSchema = new Schema<IStockCountSessionDocument>(
       type: String,
       trim: true,
     },
+    locationId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockLocation",
+      index: true,
+    },
+    locationName: {
+      type: String,
+      trim: true,
+    },
     categoryIds: [
       {
         type: Schema.Types.ObjectId,
@@ -96,6 +107,7 @@ const StockCountSessionSchema = new Schema<IStockCountSessionDocument>(
         ret.id = ret._id.toString();
         ret.createdById = ret.createdById?.toString();
         if (ret.approvedById) ret.approvedById = ret.approvedById.toString();
+        if (ret.locationId) ret.locationId = ret.locationId.toString();
         if (ret.categoryIds) {
           ret.categoryIds = ret.categoryIds.map((c: any) => c.toString());
         }

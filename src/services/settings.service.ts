@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db";
 import { Settings, type ISettingsDocument } from "@/models/settings";
 import { AuditLog } from "@/models/audit-log";
+import { ensureRetailLocation } from "@/services/warehouse-stock.service";
 import type {
   ISettings,
   UpdateSettingsInput,
@@ -134,6 +135,11 @@ export async function getShopSettings(): Promise<ISettings> {
     throw new Error("Failed to initialize or retrieve shop settings");
   }
 
+  // Ensure the system-managed RETAIL location is provisioned whenever a valid shopName exists
+  if (doc.businessProfile?.shopName?.trim()) {
+    await ensureRetailLocation();
+  }
+
   return formatSettings(doc);
 }
 
@@ -210,6 +216,11 @@ export async function updateShopSettings(
     },
   });
 
+  // Automatically provision/reuse the system-managed RETAIL location when Business Profile is saved
+  if (parsed.businessProfile) {
+    await ensureRetailLocation();
+  }
+
   return formatSettings(updatedDoc);
 }
 
@@ -233,6 +244,9 @@ export async function updateBusinessProfile(
       gstin: result.businessProfile.gstin,
     },
   });
+
+  // Automatically provision the system-managed RETAIL location once Business Profile is saved
+  await ensureRetailLocation();
 
   return result;
 }

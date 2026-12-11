@@ -1,9 +1,20 @@
 import mongoose, { Document, Model, Schema } from "mongoose";
-import { SalePaymentMethod, SaleStatus, DiscountType } from "@/types/sale";
+import {
+  SalePaymentMethod,
+  SaleStatus,
+  DiscountType,
+  SaleInvoiceType,
+  SaleItemType,
+} from "@/types/sale";
 
 export interface ISaleDocument extends Document {
   invoiceNumber: string;
   invoiceDate: Date;
+  invoiceType?: SaleInvoiceType;
+  rentalId?: mongoose.Types.ObjectId;
+  rentalNumber?: string;
+  locationId?: mongoose.Types.ObjectId;
+  locationName?: string;
   customerId?: mongoose.Types.ObjectId;
   customerSnapshot?: {
     name: string;
@@ -14,7 +25,8 @@ export interface ISaleDocument extends Document {
   };
   isWalkIn: boolean;
   items: Array<{
-    productId: mongoose.Types.ObjectId;
+    itemType?: SaleItemType;
+    productId?: mongoose.Types.ObjectId;
     productSnapshot: {
       name: string;
       sku: string;
@@ -24,7 +36,15 @@ export interface ISaleDocument extends Document {
     batchId?: mongoose.Types.ObjectId;
     batchNumber?: string;
     expiryDate?: Date;
+    rentalDetails?: {
+      equipmentId?: mongoose.Types.ObjectId;
+      rentalDays: number;
+      dailyRate: number;
+      returnDate?: Date;
+      returnCondition?: "GOOD" | "DAMAGED";
+    };
     quantity: number;
+    primaryQuantityDeducted?: number;
     unit: string;
     unitSellingPrice: number;
     discountType: DiscountType;
@@ -48,8 +68,14 @@ export interface ISaleDocument extends Document {
     upiAmount: number;
     upiReference?: string;
     creditAmount: number;
+    advanceApplied: number;
     totalPaid: number;
   };
+  advanceSources?: Array<{
+    paymentId: mongoose.Types.ObjectId;
+    paymentNumber: string;
+    amountUsed: number;
+  }>;
   outstandingAmount: number;
   repaidAmount: number;
   status: SaleStatus;
@@ -64,16 +90,30 @@ export interface ISaleDocument extends Document {
 
 const SaleItemSchema = new Schema(
   {
+    itemType: {
+      type: String,
+      enum: ["PRODUCT", "RENTAL_SERVICE"],
+      default: "PRODUCT",
+    },
     productId: {
       type: Schema.Types.ObjectId,
       ref: "Product",
-      required: [true, "Product ID is required"],
     },
     productSnapshot: {
       name: { type: String, required: true },
       sku: { type: String, required: true },
       brand: { type: String },
       primaryUnit: { type: String, required: true },
+    },
+    rentalDetails: {
+      type: {
+        equipmentId: { type: Schema.Types.ObjectId, ref: "RentalEquipment" },
+        rentalDays: { type: Number, min: 1 },
+        dailyRate: { type: Number, min: 0 },
+        returnDate: { type: Date },
+        returnCondition: { type: String, enum: ["GOOD", "DAMAGED"] },
+      },
+      default: undefined,
     },
     batchId: {
       type: Schema.Types.ObjectId,
@@ -85,10 +125,24 @@ const SaleItemSchema = new Schema(
     expiryDate: {
       type: Date,
     },
+    batchAllocations: {
+      type: [
+        {
+          batchId: { type: Schema.Types.ObjectId, ref: "Batch", required: true },
+          batchNumber: { type: String },
+          quantity: { type: Number, required: true, min: 0.001 },
+        },
+      ],
+      default: undefined,
+    },
     quantity: {
       type: Number,
       required: true,
       min: [0.001, "Quantity must be greater than zero"],
+    },
+    primaryQuantityDeducted: {
+      type: Number,
+      min: [0.001, "Primary quantity must be greater than zero"],
     },
     unit: {
       type: String,
@@ -140,7 +194,7 @@ const SalePaymentSchema = new Schema(
   {
     method: {
       type: String,
-      enum: ["CASH", "UPI", "CREDIT", "SPLIT"],
+      enum: ["CASH", "UPI", "CREDIT", "SPLIT", "ADVANCE"],
       required: true,
       index: true,
     },
@@ -162,6 +216,11 @@ const SalePaymentSchema = new Schema(
       type: Number,
       default: 0,
       min: [0, "Credit amount cannot be negative"],
+    },
+    advanceApplied: {
+      type: Number,
+      default: 0,
+      min: [0, "Advance applied cannot be negative"],
     },
     totalPaid: {
       type: Number,
@@ -186,6 +245,31 @@ const SaleSchema = new Schema<ISaleDocument>(
       type: Date,
       default: Date.now,
       index: true,
+    },
+    invoiceType: {
+      type: String,
+      enum: ["PRODUCT", "EQUIPMENT_RENTAL"],
+      default: "PRODUCT",
+      index: true,
+    },
+    rentalId: {
+      type: Schema.Types.ObjectId,
+      ref: "EquipmentRental",
+      index: true,
+    },
+    rentalNumber: {
+      type: String,
+      trim: true,
+      uppercase: true,
+    },
+    locationId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockLocation",
+      index: true,
+    },
+    locationName: {
+      type: String,
+      trim: true,
     },
     customerId: {
       type: Schema.Types.ObjectId,
@@ -244,6 +328,20 @@ const SaleSchema = new Schema<ISaleDocument>(
     payment: {
       type: SalePaymentSchema,
       required: true,
+    },
+    advanceSources: {
+      type: [
+        {
+          paymentId: {
+            type: Schema.Types.ObjectId,
+            ref: "CustomerPayment",
+            required: true,
+          },
+          paymentNumber: { type: String, required: true, trim: true },
+          amountUsed: { type: Number, required: true, min: 0.01 },
+        },
+      ],
+      default: [],
     },
     outstandingAmount: {
       type: Number,

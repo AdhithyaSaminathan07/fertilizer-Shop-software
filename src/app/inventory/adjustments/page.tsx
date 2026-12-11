@@ -9,8 +9,8 @@ import {
   ArrowUpRight,
   ArrowDownRight,
 } from "lucide-react";
-import { InventoryNav } from "@/components/inventory/inventory-nav";
 import { StockAdjustmentDialog } from "@/components/inventory/stock-adjustment-dialog";
+import { OpeningStockDialog } from "@/components/inventory/opening-stock-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -34,6 +34,7 @@ export default function StockAdjustmentsPage() {
   const [reason, setReason] = React.useState<string>("");
   const [type, setType] = React.useState<string>("");
   const [dialogOpen, setDialogOpen] = React.useState(false);
+  const [openingDialogOpen, setOpeningDialogOpen] = React.useState(false);
 
   const [refreshTrigger, setRefreshTrigger] = React.useState(0);
 
@@ -73,45 +74,46 @@ export default function StockAdjustmentsPage() {
   }, [page, reason, type, refreshTrigger]);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
-              <SlidersHorizontal className="h-6 w-6 text-emerald-600" />
-              Stock Adjustments & Write-Offs
-            </h1>
-            <p className="text-sm text-slate-500">
-              Immutable audit history of physical adjustments, damaged goods and write-offs
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setLoading(true);
-                setRefreshTrigger((prev) => prev + 1);
-              }}
-              disabled={loading}
-              className="gap-1.5"
-            >
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => setDialogOpen(true)}
-              className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
-            >
-              <Plus className="h-4 w-4" />
-              New Adjustment / Write-off
-            </Button>
-          </div>
+    <div className="space-y-5 min-w-0">
+      {/* Compact Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
+          <SlidersHorizontal className="h-6 w-6 text-emerald-600 shrink-0" />
+          <span>Stock Adjustments</span>
+        </h1>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setLoading(true);
+              setRefreshTrigger((prev) => prev + 1);
+            }}
+            disabled={loading}
+            className="gap-1.5 justify-center"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setOpeningDialogOpen(true)}
+            className="gap-1.5 border-emerald-600 text-emerald-700 hover:bg-emerald-50 justify-center"
+          >
+            <Plus className="h-4 w-4" />
+            Add Opening Stock
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => setDialogOpen(true)}
+            className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white justify-center"
+          >
+            <Plus className="h-4 w-4" />
+            New Adjustment
+          </Button>
         </div>
-
-        {/* Tab Subnavigation */}
-        <InventoryNav />
+      </div>
 
         {/* Filters */}
         <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm flex flex-wrap gap-3 items-center justify-between">
@@ -127,6 +129,7 @@ export default function StockAdjustmentsPage() {
                 className="text-xs border border-slate-300 rounded-md p-2 bg-white focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="">All Reasons</option>
+                <option value="OPENING_STOCK">Opening Stock</option>
                 <option value="PHYSICAL_CORRECTION">Physical Count Correction</option>
                 <option value="DAMAGED_GOODS">Damaged Goods Write-off</option>
                 <option value="EXPIRED_GOODS">Expired Goods Write-off</option>
@@ -161,8 +164,9 @@ export default function StockAdjustmentsPage() {
           </div>
         )}
 
-        {/* Table */}
+        {/* Desktop Table & Mobile Cards */}
         <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+          <div className="hidden md:block">
           <Table>
             <TableHeader className="bg-slate-50/75">
               <TableRow>
@@ -272,6 +276,66 @@ export default function StockAdjustmentsPage() {
               )}
             </TableBody>
           </Table>
+          </div>
+
+          {/* Mobile Adjustment Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {loading ? (
+              <div className="p-3 space-y-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-24 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : adjustments.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-500">
+                No stock adjustments recorded yet.
+              </div>
+            ) : (
+              adjustments.map((adj) => {
+                const isInc = adj.type === "INCREASE";
+                return (
+                  <div key={adj._id} className="p-3.5 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">
+                          {adj.productSnapshot.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {adj.adjustmentNumber} &bull;{" "}
+                          {new Date(adj.date).toLocaleDateString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                          })}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded font-bold ${
+                          isInc ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                        }`}
+                      >
+                        {isInc ? `+${adj.adjustmentQuantity}` : `-${adj.adjustmentQuantity}`}{" "}
+                        {adj.productSnapshot.primaryUnit}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-600">
+                      <span className="font-medium text-slate-800">
+                        {adj.reason.replace(/_/g, " ")}
+                      </span>
+                      <span>
+                        New Stock: <strong>{adj.newQuantity} {adj.productSnapshot.primaryUnit}</strong>
+                      </span>
+                    </div>
+                    {adj.explanation && (
+                      <p className="text-[11px] text-slate-500 italic line-clamp-2">
+                        &ldquo;{adj.explanation}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
 
           {/* Pagination */}
           {pages > 1 && (
@@ -303,7 +367,16 @@ export default function StockAdjustmentsPage() {
           )}
         </div>
 
-        {/* Dialog */}
+        {/* Dialogs */}
+        <OpeningStockDialog
+          open={openingDialogOpen}
+          onClose={() => setOpeningDialogOpen(false)}
+          onSuccess={() => {
+            setOpeningDialogOpen(false);
+            setLoading(true);
+            setRefreshTrigger((prev) => prev + 1);
+          }}
+        />
         <StockAdjustmentDialog
           open={dialogOpen}
           onClose={() => setDialogOpen(false)}

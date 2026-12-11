@@ -15,6 +15,7 @@ import {
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useToast } from "@/components/ui/toast";
 import type { CustomerPaymentMethod } from "@/types/customer";
 
 interface RecordRepaymentDialogProps {
@@ -79,6 +80,7 @@ function RecordRepaymentContent({
   currentOutstanding,
   onSuccess,
 }: RecordRepaymentDialogProps) {
+  const toast = useToast();
   const [amount, setAmount] = useState<string>("");
   const [paymentDate, setPaymentDate] = useState<string>(
     new Date().toISOString().split("T")[0]
@@ -256,10 +258,13 @@ function RecordRepaymentContent({
         throw new Error(data.error?.message || data.error || "Failed to record customer repayment.");
       }
 
+      toast.success(`Customer repayment recorded for ${customerName}.`);
       onSuccess();
       onOpenChange(false);
     } catch (err: any) {
-      setError(err.message || "An unexpected error occurred.");
+      const msg = err.message || "An unexpected error occurred.";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }

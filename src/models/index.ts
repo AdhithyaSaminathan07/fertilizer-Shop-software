@@ -19,4 +19,8 @@ export * from "./stock-adjustment";
 export * from "./stock-count-session";
 export * from "./sales-return";
 export * from "./purchase-return";
+export * from "./stock-location";
+export * from "./warehouse-stock";
+export * from "./stock-transfer";
+export * from "./counter";
 

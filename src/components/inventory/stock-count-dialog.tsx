@@ -4,6 +4,7 @@ import * as React from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 
 interface StockCountDialogProps {
   open: boolean;
@@ -18,6 +19,7 @@ function StockCountDialogContent({
   onClose: () => void;
   onSuccess: (sessionId: string) => void;
 }) {
+  const toast = useToast();
   const [title, setTitle] = React.useState(
     `Physical Stock Count - ${new Date().toLocaleDateString("en-IN", { month: "short", year: "numeric", day: "numeric" })}`
   );
@@ -73,9 +75,12 @@ function StockCountDialogContent({
         throw new Error(data.error?.message || data.message || "Failed to start count session");
       }
 
+      toast.success("Physical stock count session started.");
       onSuccess(data.data?.session?.id || data.data?.session?._id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start count session");
+      const msg = err instanceof Error ? err.message : "Failed to start count session";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

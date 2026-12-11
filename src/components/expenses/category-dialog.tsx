@@ -5,6 +5,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/toast";
 import { formatCurrency } from "@/lib/formatters";
 import type { IExpenseCategory } from "@/types/expense";
 
@@ -24,6 +25,7 @@ function CategoryDialogContent({
   categories: IExpenseCategory[];
   onRefresh: () => void;
 }) {
+  const toast = useToast();
   const [newCategoryName, setNewCategoryName] = React.useState("");
   const [newDescription, setNewDescription] = React.useState("");
   const [loading, setLoading] = React.useState(false);
@@ -57,9 +59,12 @@ function CategoryDialogContent({
       setNewCategoryName("");
       setNewDescription("");
       setSuccessMsg("Category created successfully");
+      toast.success("Expense category created successfully.");
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      const msg = err instanceof Error ? err.message : "An error occurred";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -80,10 +85,14 @@ function CategoryDialogContent({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error?.message || "Failed to update status");
 
-      setSuccessMsg(`Category '${cat.name}' ${cat.isActive ? "deactivated" : "activated"}`);
+      const statusText = `Category '${cat.name}' ${cat.isActive ? "deactivated" : "activated"}`;
+      setSuccessMsg(statusText);
+      toast.success(statusText);
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      const msg = err instanceof Error ? err.message : "An error occurred";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

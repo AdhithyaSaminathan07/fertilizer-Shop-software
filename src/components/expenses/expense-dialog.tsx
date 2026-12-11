@@ -4,6 +4,7 @@ import * as React from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import type { IExpense, IExpenseCategory, ExpensePaymentMethod } from "@/types/expense";
 
 interface ExpenseDialogProps {
@@ -25,6 +26,7 @@ function ExpenseDialogContent({
   categories: IExpenseCategory[];
   expenseToEdit?: IExpense | null;
 }) {
+  const toast = useToast();
   const isEditing = Boolean(expenseToEdit);
 
   const [categoryId, setCategoryId] = React.useState(
@@ -115,6 +117,7 @@ function ExpenseDialogContent({
         }
       }
 
+      toast.success(isEditing ? "Expense updated successfully." : "Expense recorded successfully.");
       onSuccess();
       onClose();
     } catch (err) {

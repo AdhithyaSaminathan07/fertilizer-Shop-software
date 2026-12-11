@@ -9,7 +9,6 @@ import {
   ArrowDownRight,
   Calendar,
 } from "lucide-react";
-import { InventoryNav } from "@/components/inventory/inventory-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -74,35 +73,27 @@ export default function StockMovementsPage() {
   }, [page, movementType, startDate, endDate, refreshTrigger]);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
-              <History className="h-6 w-6 text-emerald-600" />
-              Unified Stock Movement History
-            </h1>
-            <p className="text-sm text-slate-500">
-              Audit trail combining purchase inwards, sales deductions, cancellations, and physical adjustments
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setLoading(true);
-              setRefreshTrigger((prev) => prev + 1);
-            }}
-            disabled={loading}
-            className="gap-1.5 self-start sm:self-auto"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-        </div>
-
-        {/* Tab Subnavigation */}
-        <InventoryNav />
+    <div className="space-y-5 min-w-0">
+      {/* Compact Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
+          <History className="h-6 w-6 text-emerald-600 shrink-0" />
+          <span>Stock Movement History</span>
+        </h1>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setLoading(true);
+            setRefreshTrigger((prev) => prev + 1);
+          }}
+          disabled={loading}
+          className="gap-1.5 w-full sm:w-auto justify-center"
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+          Refresh
+        </Button>
+      </div>
 
         {/* Filters */}
         <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm flex flex-wrap gap-3 items-center justify-between">
@@ -118,6 +109,7 @@ export default function StockMovementsPage() {
                 className="text-xs border border-slate-300 rounded-md p-2 bg-white focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="ALL">All Movement Types</option>
+                <option value="OPENING_STOCK">Opening Stock (+)</option>
                 <option value="PURCHASE_INWARD">Purchase Inward (+)</option>
                 <option value="SALE_DEDUCTION">Sale Deduction (-)</option>
                 <option value="SALE_CANCELLATION_RESTORE">Sale Cancelled (+)</option>
@@ -163,8 +155,9 @@ export default function StockMovementsPage() {
           </div>
         )}
 
-        {/* Table */}
+        {/* Desktop Table & Mobile Cards */}
         <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+          <div className="hidden md:block">
           <Table>
             <TableHeader className="bg-slate-50/75">
               <TableRow>
@@ -274,6 +267,62 @@ export default function StockMovementsPage() {
               )}
             </TableBody>
           </Table>
+          </div>
+
+          {/* Mobile Movement Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {loading ? (
+              <div className="p-3 space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={i} className="h-24 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : movements.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-500">
+                No stock movements found matching criteria.
+              </div>
+            ) : (
+              movements.map((m) => {
+                const isIn = m.quantityIn > 0;
+                return (
+                  <div key={m.id} className="p-3.5 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">{m.productName}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {m.sku}
+                          {m.batchNumber ? ` • Batch: ${m.batchNumber}` : ""}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded font-bold ${
+                          isIn ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                        }`}
+                      >
+                        {isIn ? `+${m.quantityIn}` : `-${m.quantityOut}`} {m.unit}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-600">
+                      <span className="font-medium text-slate-800">
+                        {m.movementType.replace(/_/g, " ")}
+                      </span>
+                      <span className="font-mono text-slate-500">{m.sourceReference}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span className="truncate">{m.recordedByName}</span>
+                      <span className="shrink-0">
+                        {new Date(m.date).toLocaleDateString("en-IN", {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
 
           {/* Pagination */}
           {pages > 1 && (

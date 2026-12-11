@@ -59,12 +59,25 @@ export const salesReturnItemInputSchema = z.object({
   remarks: z.string().trim().max(250).optional(),
 });
 
+export const salesReturnStockDispositionEnum = z.enum([
+  "RESTOCK_TO_LOCATION",
+  "DAMAGED_NOT_RESALABLE",
+]);
+
+const objectIdOrEmpty = z
+  .string()
+  .regex(/^[0-9a-fA-F]{24}$/, "Valid location ID is required")
+  .optional()
+  .or(z.literal(""));
+
 export const createSalesReturnSchema = z.object({
   saleId: z.string().min(1, "Original sales invoice is required"),
   returnDate: z.string().optional(),
   items: z.array(salesReturnItemInputSchema).min(1, "At least one item must be returned"),
   refundMethod: salesReturnRefundMethodEnum,
   refundReference: z.string().trim().max(100).optional(),
+  stockDisposition: salesReturnStockDispositionEnum.optional(),
+  destinationLocationId: objectIdOrEmpty,
   generalReason: salesReturnReasonEnum.optional(),
   remarks: z.string().trim().max(500).optional(),
   submitForApproval: z.boolean().optional(),
@@ -74,6 +87,8 @@ export const updateSalesReturnSchema = z.object({
   items: z.array(salesReturnItemInputSchema).min(1, "At least one item must be returned").optional(),
   refundMethod: salesReturnRefundMethodEnum.optional(),
   refundReference: z.string().trim().max(100).optional(),
+  stockDisposition: salesReturnStockDispositionEnum.optional(),
+  destinationLocationId: objectIdOrEmpty,
   generalReason: salesReturnReasonEnum.optional(),
   remarks: z.string().trim().max(500).optional(),
   submitForApproval: z.boolean().optional(),
@@ -81,6 +96,7 @@ export const updateSalesReturnSchema = z.object({
 
 export const purchaseReturnItemInputSchema = z.object({
   productId: z.string().min(1, "Product is required"),
+  batchId: z.string().optional(),
   batchNumber: z.string().optional(),
   returnQty: z.number().positive("Return quantity must be greater than 0"),
   reason: purchaseReturnReasonEnum,
@@ -95,6 +111,7 @@ export const createPurchaseReturnSchema = z.object({
   supplierResponse: purchaseReturnSupplierResponseEnum,
   supplierCreditNoteNumber: z.string().trim().max(100).optional(),
   supplierCreditNoteDate: z.string().optional(),
+  sourceLocationId: objectIdOrEmpty,
   generalReason: purchaseReturnReasonEnum.optional(),
   remarks: z.string().trim().max(500).optional(),
   submitForApproval: z.boolean().optional(),
@@ -105,6 +122,7 @@ export const updatePurchaseReturnSchema = z.object({
   supplierResponse: purchaseReturnSupplierResponseEnum.optional(),
   supplierCreditNoteNumber: z.string().trim().max(100).optional(),
   supplierCreditNoteDate: z.string().optional(),
+  sourceLocationId: objectIdOrEmpty,
   generalReason: purchaseReturnReasonEnum.optional(),
   remarks: z.string().trim().max(500).optional(),
   submitForApproval: z.boolean().optional(),

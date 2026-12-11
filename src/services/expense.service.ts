@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db";
+import { getNextFormattedNumber, getYearMonthPrefix } from "@/lib/counter";
 import { Expense, IExpenseDocument } from "@/models/expense";
 import {
   ExpenseCategory,
@@ -218,31 +219,23 @@ export async function deleteExpenseCategory(id: string): Promise<void> {
 /**
  * Generates sequential collision-proof expense number (EXP-YYYYMM-XXXX)
  */
-export async function generateExpenseNumber(session?: mongoose.ClientSession): Promise<string> {
-  const now = new Date();
-  const yearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const prefix = `EXP-${yearMonth}-`;
-
-  const query = Expense.findOne(
-    { expenseNumber: { $regex: `^${prefix}` } },
-    { expenseNumber: 1 }
-  ).sort({ expenseNumber: -1 });
-
-  if (session) {
-    query.session(session);
-  }
-
-  const lastExpense = await query;
-  let seq = 1;
-  if (lastExpense && lastExpense.expenseNumber) {
-    const parts = lastExpense.expenseNumber.split("-");
-    const lastSeq = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(lastSeq)) {
-      seq = lastSeq + 1;
-    }
-  }
-
-  return `${prefix}${String(seq).padStart(4, "0")}`;
+export async function generateExpenseNumber(_session?: mongoose.ClientSession): Promise<string> {
+  const prefix = getYearMonthPrefix("EXP");
+  return getNextFormattedNumber({
+    prefix,
+    findMaxExistingSeq: async () => {
+      const lastExpense = await Expense.findOne(
+        { expenseNumber: { $regex: `^${prefix}` } },
+        { expenseNumber: 1 }
+      )
+        .sort({ expenseNumber: -1 })
+        .lean();
+      if (!lastExpense?.expenseNumber) return 0;
+      const parts = lastExpense.expenseNumber.split("-");
+      const lastSeq = parseInt(parts[parts.length - 1], 10);
+      return isNaN(lastSeq) ? 0 : lastSeq;
+    },
+  });
 }
 
 /**
@@ -270,39 +263,59 @@ export async function createExpense(
   const expenseDate = input.expenseDate ? new Date(input.expenseDate) : new Date();
   const expenseNumber = await generateExpenseNumber();
 
-  const expense = await Expense.create({
-    expenseNumber,
-    expenseDate,
-    categoryId: category._id,
-    categoryName: category.name,
-    description: input.description.trim(),
-    amount,
-    paymentMethod: input.paymentMethod,
-    paymentReference: input.paymentReference?.trim() || "",
-    paidTo: input.paidTo?.trim() || "",
-    notes: input.notes?.trim() || "",
-    attachmentUrl: input.attachmentUrl?.trim() || "",
-    status: "RECORDED",
-    createdById: new mongoose.Types.ObjectId(user.id),
-    createdByName: user.name,
-    auditHistory: [],
-  });
+  const session = await mongoose.startSession();
+  let createdExpense: IExpenseDocument | null = null;
+  try {
+    await session.withTransaction(async () => {
+      const [expense] = await Expense.create(
+        [
+          {
+            expenseNumber,
+            expenseDate,
+            categoryId: category._id,
+            categoryName: category.name,
+            description: input.description.trim(),
+            amount,
+            paymentMethod: input.paymentMethod,
+            paymentReference: input.paymentReference?.trim() || "",
+            paidTo: input.paidTo?.trim() || "",
+            notes: input.notes?.trim() || "",
+            attachmentUrl: input.attachmentUrl?.trim() || "",
+            status: "RECORDED",
+            createdById: new mongoose.Types.ObjectId(user.id),
+            createdByName: user.name,
+            auditHistory: [],
+          },
+        ],
+        { session }
+      );
 
-  await AuditLog.create({
-    userId: new mongoose.Types.ObjectId(user.id),
-    userName: user.name,
-    action: "EXPENSE_CREATED",
-    details: {
-      expenseId: expense._id.toString(),
-      expenseNumber: expense.expenseNumber,
-      amount: expense.amount,
-      categoryName: category.name,
-      paymentMethod: expense.paymentMethod,
-    },
-    timestamp: new Date().toISOString(),
-  });
+      await AuditLog.create(
+        [
+          {
+            userId: new mongoose.Types.ObjectId(user.id),
+            userName: user.name,
+            action: "EXPENSE_CREATED",
+            details: {
+              expenseId: expense._id.toString(),
+              expenseNumber: expense.expenseNumber,
+              amount: expense.amount,
+              categoryName: category.name,
+              paymentMethod: expense.paymentMethod,
+            },
+            timestamp: new Date().toISOString(),
+          },
+        ],
+        { session }
+      );
 
-  return expense;
+      createdExpense = expense;
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  return createdExpense!;
 }
 
 /**

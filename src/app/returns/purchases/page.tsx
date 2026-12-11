@@ -236,9 +236,10 @@ export default function PurchaseReturnsPage() {
           </div>
         )}
 
-        {/* Table */}
+        {/* Table (Desktop) & Cards (Mobile) */}
         <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-          <Table>
+          <div className="hidden md:block overflow-x-auto">
+            <Table>
             <TableHeader className="bg-slate-50/75">
               <TableRow>
                 <TableHead className="w-36">Return #</TableHead>
@@ -330,8 +331,48 @@ export default function PurchaseReturnsPage() {
                   </TableRow>
                 ))
               )}
-            </TableBody>
-          </Table>
+              </TableBody>
+            </Table>
+          </div>
+
+          <div className="md:hidden divide-y divide-slate-200">
+            {loading ? (
+              <div className="p-4 space-y-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-24 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : returns.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                No supplier purchase returns found.
+              </div>
+            ) : (
+              returns.map((ret) => (
+                <div
+                  key={ret._id || ret.id}
+                  onClick={() => router.push(`/returns/purchases/${ret._id || ret.id}`)}
+                  className="p-3.5 space-y-2 hover:bg-slate-50 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-slate-900">
+                      {ret.returnNumber}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-slate-900">
+                      ₹{ret.returnTotal?.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-slate-600">
+                    <span>{ret.supplierSnapshot?.name}</span>
+                    <span className="font-mono">{ret.purchaseNumber}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>{new Date(ret.returnDate).toLocaleDateString("en-IN")} · {ret.items?.length || 0} items</span>
+                    {getStatusBadge(ret.status)}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
 
           {/* Pagination */}
           {!loading && total > 0 && (

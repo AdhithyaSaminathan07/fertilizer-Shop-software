@@ -21,10 +21,12 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import { useToast } from "@/components/ui/toast";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { ICategory } from "@/types/product";
 
 export function CategoryManager() {
+  const toast = useToast();
   const [categories, setCategories] = useState<ICategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -110,10 +112,13 @@ export function CategoryManager() {
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
-          setFormError(data.error?.message || data.error || data.message || "Failed to create category");
+          const msg = data.error?.message || data.error || data.message || "Failed to create category";
+          setFormError(msg);
+          toast.error(msg);
           return;
         }
         setIsAddOpen(false);
+        toast.success(`Category "${formName.trim()}" created.`);
         setRefreshIndex((p) => p + 1);
       } catch {
         setFormError("Network communication error");
@@ -143,10 +148,13 @@ export function CategoryManager() {
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
-          setFormError(data.error?.message || data.error || data.message || "Failed to update category");
+          const msg = data.error?.message || data.error || data.message || "Failed to update category";
+          setFormError(msg);
+          toast.error(msg);
           return;
         }
         setIsEditOpen(false);
+        toast.success(`Category "${formName.trim()}" updated.`);
         setRefreshIndex((p) => p + 1);
       } catch {
         setFormError("Network communication error");
@@ -165,10 +173,13 @@ export function CategoryManager() {
           body: JSON.stringify({ status: nextStatus }),
         });
         if (res.ok) {
+          toast.success(`Category "${cat.name}" ${nextStatus === "ACTIVE" ? "activated" : "deactivated"}.`);
           setRefreshIndex((p) => p + 1);
+        } else {
+          toast.error("Failed to update category status.");
         }
       } catch {
-        // Silently handle
+        toast.error("Network communication error.");
       }
     });
   };
@@ -184,10 +195,14 @@ export function CategoryManager() {
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
-          setFormError(data.error?.message || data.error || data.message || "Cannot delete category");
+          const msg = data.error?.message || data.error || data.message || "Cannot delete category";
+          setFormError(msg);
+          toast.error(msg);
           return;
         }
+        const delName = selectedCategory.name;
         setIsDeleteOpen(false);
+        toast.success(`Category "${delName}" deleted.`);
         setRefreshIndex((p) => p + 1);
       } catch {
         setFormError("Network communication error");

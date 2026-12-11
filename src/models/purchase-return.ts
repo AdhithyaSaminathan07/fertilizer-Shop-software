@@ -2,6 +2,7 @@ import mongoose, { Document, Model, Schema } from "mongoose";
 import type {
   IPurchaseReturnItem,
   IReturnStatusHistory,
+  IReturnSettlementEntry,
   PurchaseReturnReason,
   ReturnItemCondition,
   PurchaseReturnSupplierResponse,
@@ -32,6 +33,17 @@ export interface IPurchaseReturnDocument extends Document {
   supplierResponse: PurchaseReturnSupplierResponse;
   supplierCreditNoteNumber?: string;
   supplierCreditNoteDate?: Date;
+  sourceLocationId?: mongoose.Types.ObjectId;
+  sourceLocationName?: string;
+  payableAdjustedAmount?: number;
+  advanceCreditedAmount?: number;
+  refundReceivedAmount?: number;
+  refundReceivedAt?: Date;
+  refundSettlementMethod?: string;
+  refundSettlementReference?: string;
+  settlementStatus?: "SETTLED_BY_PAYABLE" | "PENDING_SUPPLIER_SETTLEMENT" | "SETTLED";
+  accountingApplied?: boolean;
+  settlementHistory?: IReturnSettlementEntry[];
   status: ReturnStatus;
   statusHistory: IReturnStatusHistory[];
   generalReason?: PurchaseReturnReason;
@@ -180,6 +192,40 @@ const PurchaseReturnSchema = new Schema<IPurchaseReturnDocument>(
     },
     supplierCreditNoteNumber: { type: String, trim: true },
     supplierCreditNoteDate: { type: Date },
+    sourceLocationId: { type: Schema.Types.ObjectId, ref: "StockLocation" },
+    sourceLocationName: { type: String, trim: true },
+    payableAdjustedAmount: { type: Number, default: 0, min: 0 },
+    advanceCreditedAmount: { type: Number, default: 0, min: 0 },
+    refundReceivedAmount: { type: Number, default: 0, min: 0 },
+    refundReceivedAt: { type: Date },
+    refundSettlementMethod: { type: String, trim: true },
+    refundSettlementReference: { type: String, trim: true },
+    settlementStatus: {
+      type: String,
+      enum: ["SETTLED_BY_PAYABLE", "PENDING_SUPPLIER_SETTLEMENT", "SETTLED"],
+      default: "SETTLED_BY_PAYABLE",
+    },
+    accountingApplied: { type: Boolean, default: false },
+    settlementHistory: {
+      type: [
+        {
+          amount: { type: Number, required: true, min: 0.01 },
+          method: {
+            type: String,
+            enum: ["CASH", "UPI", "BANK_TRANSFER", "CHEQUE"],
+            required: true,
+          },
+          date: { type: Date, required: true, default: Date.now },
+          reference: { type: String, trim: true },
+          notes: { type: String, trim: true },
+          idempotencyKey: { type: String, trim: true },
+          recordedById: { type: Schema.Types.ObjectId, ref: "User", required: true },
+          recordedByName: { type: String, required: true },
+          recordedAt: { type: Date, required: true, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     status: {
       type: String,
       enum: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED", "CANCELLED"],

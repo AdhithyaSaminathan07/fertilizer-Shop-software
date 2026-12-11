@@ -34,8 +34,14 @@ export const purchaseItemBatchInputSchema = z
     }
   );
 
+export const destinationSplitInputSchema = z.object({
+  destinationLocationId: z.string().regex(OBJECT_ID_REGEX, "Valid destination location is required"),
+  quantity: z.number().positive("Destination quantity must be greater than zero"),
+});
+
 export const purchaseItemInputSchema = z
   .object({
+    itemId: z.string().optional(),
     productId: z.string().regex(OBJECT_ID_REGEX, "Valid product selection is required").optional().or(z.literal("")),
     isManualProduct: z.boolean().default(false),
     manualProductName: z.string().trim().max(150, "Product name cannot exceed 150 characters").optional().or(z.literal("")),
@@ -52,6 +58,12 @@ export const purchaseItemInputSchema = z
       .min(0, "Tax rate cannot be negative")
       .max(100, "Tax rate cannot exceed 100%")
       .default(0),
+    destinationLocationId: z
+      .string()
+      .regex(OBJECT_ID_REGEX, "Valid destination location is required")
+      .optional()
+      .or(z.literal("")),
+    destinationSplits: z.array(destinationSplitInputSchema).optional(),
     batches: z.array(purchaseItemBatchInputSchema).optional(),
   })
   .refine(
@@ -91,6 +103,11 @@ export const createPurchaseSchema = z.object({
   paymentMethod: z.enum(["CASH", "UPI", "BANK_TRANSFER", "CHEQUE"]).optional(),
   paymentReference: z.string().trim().max(100, "Payment reference cannot exceed 100 characters").optional().or(z.literal("")),
   receiveNow: z.boolean().default(false), // Immediate stock inward flag
+  destinationLocationId: z
+    .string()
+    .regex(OBJECT_ID_REGEX, "Valid destination warehouse is required")
+    .optional()
+    .or(z.literal("")),
   notes: z
     .string()
     .max(1000, "Notes cannot exceed 1000 characters")
@@ -113,6 +130,17 @@ export const updatePurchaseDraftSchema = z.object({
       message: "Valid supplier invoice date is required",
     })
     .optional(),
+  purchaseDate: z
+    .string()
+    .refine((val) => !val || !isNaN(Date.parse(val)), {
+      message: "Purchase date must be a valid date",
+    })
+    .optional(),
+  destinationLocationId: z
+    .string()
+    .regex(OBJECT_ID_REGEX, "Valid destination location is required")
+    .optional()
+    .or(z.literal("")),
   items: z
     .array(purchaseItemInputSchema)
     .min(1, "At least one product item is required")
@@ -127,6 +155,8 @@ export const inwardItemInputSchema = z
     itemId: z.string().optional(),
     productId: z.string().regex(OBJECT_ID_REGEX, "Valid product selection is required").optional().or(z.literal("")),
     receivedQty: z.number().positive("Received quantity must be greater than zero"),
+    destinationLocationId: z.string().regex(OBJECT_ID_REGEX, "Valid destination warehouse is required").optional().or(z.literal("")),
+    destinationSplits: z.array(destinationSplitInputSchema).optional(),
     batches: z
       .array(purchaseItemBatchInputSchema)
       .min(1, "At least one batch must be specified for received stock"),
@@ -140,7 +170,9 @@ export const confirmInwardSchema = z.object({
   items: z
     .array(inwardItemInputSchema)
     .min(1, "At least one product item must be received in this receipt"),
+  destinationLocationId: z.string().regex(OBJECT_ID_REGEX, "Valid destination warehouse is required").optional().or(z.literal("")),
   notes: z.string().max(1000).trim().optional().or(z.literal("")),
+  idempotencyKey: z.string().max(128).trim().optional(),
 });
 
 export const amendPurchaseSchema = z.object({
@@ -149,6 +181,25 @@ export const amendPurchaseSchema = z.object({
     .min(5, "Amendment reason must be at least 5 characters")
     .max(500, "Amendment reason cannot exceed 500 characters")
     .trim(),
+  supplierInvoiceNumber: z.string().min(1).max(100).trim().optional(),
+  supplierInvoiceDate: z
+    .string()
+    .refine((val) => !val || !isNaN(Date.parse(val)), {
+      message: "Valid supplier invoice date is required",
+    })
+    .optional(),
+  purchaseDate: z
+    .string()
+    .refine((val) => !val || !isNaN(Date.parse(val)), {
+      message: "Purchase date must be a valid date",
+    })
+    .optional(),
+  destinationLocationId: z
+    .string()
+    .regex(OBJECT_ID_REGEX, "Valid destination location is required")
+    .optional()
+    .or(z.literal("")),
+  notes: z.string().max(1000).trim().optional().or(z.literal("")),
   items: z
     .array(purchaseItemInputSchema)
     .min(1, "At least one product item must be present in the amended order"),

@@ -42,6 +42,7 @@ export function AppShell({ children }: AppShellProps) {
         <Sidebar
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
+          className="hidden lg:flex shrink-0"
         />
 
         {/* Mobile Drawer */}
@@ -50,13 +51,8 @@ export function AppShell({ children }: AppShellProps) {
           onClose={() => setMobileDrawerOpen(false)}
         />
 
-        {/* Main Content Area with responsive desktop offset */}
-        <div
-          className={cn(
-            "flex flex-1 flex-col h-full h-[100dvh] min-w-0 overflow-hidden transition-[padding-left] duration-200 ease-in-out",
-            sidebarCollapsed ? "lg:pl-20" : "lg:pl-[280px]"
-          )}
-        >
+        {/* Main Content Area - fills all remaining width immediately after sidebar */}
+        <div className="flex flex-1 flex-col h-full h-[100dvh] min-w-0 overflow-hidden">
           {/* Top Navigation - fixed at top */}
           <TopNav
             onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
@@ -65,7 +61,7 @@ export function AppShell({ children }: AppShellProps) {
 
           {/* Page Content Container - scrolls independently */}
           <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 overscroll-contain min-w-0">
-            <div className="mx-auto max-w-7xl w-full min-w-0">{children}</div>
+            <div className="w-full min-w-0">{children}</div>
           </main>
         </div>
 

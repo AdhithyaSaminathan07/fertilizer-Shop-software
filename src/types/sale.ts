@@ -1,6 +1,16 @@
-export type SalePaymentMethod = "CASH" | "UPI" | "CREDIT" | "SPLIT";
+export type SalePaymentMethod = "CASH" | "UPI" | "CREDIT" | "SPLIT" | "ADVANCE";
 export type SaleStatus = "COMPLETED" | "CANCELLED";
 export type DiscountType = "PERCENT" | "FIXED";
+export type SaleInvoiceType = "PRODUCT" | "EQUIPMENT_RENTAL";
+export type SaleItemType = "PRODUCT" | "RENTAL_SERVICE";
+
+export interface ISaleRentalDetails {
+  equipmentId?: string;
+  rentalDays: number;
+  dailyRate: number;
+  returnDate?: string | Date;
+  returnCondition?: "GOOD" | "DAMAGED";
+}
 
 export interface ISaleItemSnapshot {
   name: string;
@@ -10,11 +20,13 @@ export interface ISaleItemSnapshot {
 }
 
 export interface ISaleItem {
-  productId: string;
+  itemType?: SaleItemType;
+  productId?: string;
   productSnapshot: ISaleItemSnapshot;
   batchId?: string;
   batchNumber?: string;
   expiryDate?: string | Date;
+  rentalDetails?: ISaleRentalDetails;
   quantity: number;
   unit: string;
   unitSellingPrice: number;
@@ -41,6 +53,7 @@ export interface ISalePayment {
   upiAmount: number;
   upiReference?: string;
   creditAmount: number;
+  advanceApplied?: number;
   totalPaid: number;
 }
 
@@ -48,6 +61,9 @@ export interface ISale {
   _id: string;
   invoiceNumber: string;
   invoiceDate: string | Date;
+  invoiceType?: SaleInvoiceType;
+  rentalId?: string;
+  rentalNumber?: string;
   customerId?: string;
   customerSnapshot?: ISaleCustomerSnapshot;
   isWalkIn: boolean;
@@ -60,6 +76,8 @@ export interface ISale {
   roundOff: number;
   grandTotal: number;
   payment: ISalePayment;
+  outstandingAmount?: number;
+  repaidAmount?: number;
   status: SaleStatus;
   notes?: string;
   cancelledAt?: string | Date;
@@ -71,8 +89,12 @@ export interface ISale {
 }
 
 export interface ISaleCreateItemInput {
-  productId: string;
+  itemType?: SaleItemType;
+  productId?: string;
+  name?: string;
+  sku?: string;
   batchId?: string;
+  rentalDetails?: ISaleRentalDetails;
   quantity: number;
   unit?: string;
   unitSellingPrice: number;
@@ -82,6 +104,9 @@ export interface ISaleCreateItemInput {
 }
 
 export interface ISaleCreateInput {
+  invoiceType?: SaleInvoiceType;
+  rentalId?: string;
+  applyAdvance?: boolean;
   customerId?: string;
   customerName?: string;
   customerPhone?: string;

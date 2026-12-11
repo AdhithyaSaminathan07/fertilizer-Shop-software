@@ -2,6 +2,7 @@ export type CustomerStatus = "ACTIVE" | "INACTIVE";
 
 export type CustomerPaymentMethod = "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE";
 export type CustomerPaymentStatus = "RECORDED" | "REVERSED";
+export type CustomerPaymentType = "CREDIT_REPAYMENT" | "ADVANCE_DEPOSIT";
 
 export interface ICustomer {
   _id: string;
@@ -16,6 +17,7 @@ export interface ICustomer {
   email?: string;
   gstin?: string;
   outstandingCredit: number;
+  advanceBalance: number;
   totalPurchases: number;
   totalPaid: number;
   status: CustomerStatus;
@@ -46,10 +48,19 @@ export interface ICustomerPaymentAllocation {
   allocatedAmount: number;
 }
 
+export interface ICustomerAdvanceUsage {
+  saleId: string;
+  invoiceNumber: string;
+  invoiceDate: string | Date;
+  amountUsed: number;
+  usedAt: string | Date;
+}
+
 export interface ICustomerPayment {
   _id: string;
   id?: string;
   paymentNumber: string;
+  paymentType?: CustomerPaymentType;
   customerId: string;
   customerSnapshot: {
     name: string;
@@ -58,6 +69,9 @@ export interface ICustomerPayment {
   };
   paymentDate: string | Date;
   amount: number;
+  remainingAdvanceAmount?: number;
+  refundedAmount?: number;
+  advanceUsage?: ICustomerAdvanceUsage[];
   paymentMethod: CustomerPaymentMethod;
   transactionReference?: string;
   allocations: ICustomerPaymentAllocation[];
@@ -86,6 +100,16 @@ export interface ICustomerRepaymentInput {
     saleId: string;
     allocatedAmount: number;
   }>;
+  notes?: string;
+  idempotencyKey?: string;
+}
+
+export interface ICustomerAdvanceInput {
+  customerId: string;
+  amount: number;
+  paymentMethod: CustomerPaymentMethod;
+  paymentDate?: string | Date;
+  transactionReference?: string;
   notes?: string;
   idempotencyKey?: string;
 }

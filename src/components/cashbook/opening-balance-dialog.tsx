@@ -4,6 +4,7 @@ import * as React from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import { formatCurrency, formatDate } from "@/lib/formatters";
 import type { ICashbookOpeningBalanceConfig } from "@/types/expense";
 
@@ -23,6 +24,7 @@ function OpeningBalanceContent({
   onSuccess: () => void;
   currentConfig: ICashbookOpeningBalanceConfig | null;
 }) {
+  const toast = useToast();
   const [cash, setCash] = React.useState(String(currentConfig?.cash || 0));
   const [upi, setUpi] = React.useState(String(currentConfig?.upi || 0));
   const [bank, setBank] = React.useState(String(currentConfig?.bank || 0));
@@ -78,10 +80,13 @@ function OpeningBalanceContent({
         throw new Error(data.error?.message || "Failed to configure opening balances");
       }
 
+      toast.success("Cashbook opening balances saved.");
       onSuccess();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      const msg = err instanceof Error ? err.message : "An error occurred";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

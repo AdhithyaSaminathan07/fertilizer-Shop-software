@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import type { ICustomerPayment } from "@/types/customer";
 
 interface ReversalDialogProps {
@@ -38,6 +39,7 @@ function ReversalContent({
   payment,
   onSuccess,
 }: ReversalDialogProps & { payment: ICustomerPayment }) {
+  const toast = useToast();
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,10 +67,13 @@ function ReversalContent({
         throw new Error(data.error?.message || data.error || "Failed to reverse repayment voucher.");
       }
 
+      toast.success(`Customer repayment ${payment.paymentNumber || ""} reversed.`);
       onSuccess();
       onOpenChange(false);
     } catch (err: any) {
-      setError(err.message || "An unexpected error occurred.");
+      const msg = err.message || "An unexpected error occurred.";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }

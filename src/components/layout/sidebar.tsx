@@ -9,25 +9,25 @@ import {
   Boxes,
   Users,
   Receipt,
-  Truck,
-  BookOpenText,
-  BarChart3,
   Settings,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Sprout,
   ShieldCheck,
   Building2,
-  UserCheck,
-  Tag,
   Package,
-  ClipboardList,
-  WalletCards,
   Landmark,
-  RotateCcw,
+  FolderArchive,
+  Wrench,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+
+export interface NavSubItem {
+  title: string;
+  href: string;
+}
 
 export interface NavItem {
   title: string;
@@ -35,6 +35,7 @@ export interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   badge?: string;
   badgeVariant?: "agri" | "warning" | "neutral";
+  children?: NavSubItem[];
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -44,19 +45,24 @@ export const NAV_ITEMS: NavItem[] = [
     icon: LayoutDashboard,
   },
   {
-    title: "Products & Catalog",
-    href: "/products",
+    title: "Inventory",
+    href: "/inventory",
     icon: Package,
   },
   {
-    title: "Inventory Overview",
-    href: "/inventory",
+    title: "Warehouse",
+    href: "/warehouse",
     icon: Boxes,
-  },
-  {
-    title: "Farmer Accounts",
-    href: "/farmers",
-    icon: Users,
+    children: [
+      { title: "Warehouse Dashboard", href: "/warehouse" },
+      { title: "Warehouse Locations", href: "/warehouse/locations" },
+      { title: "Warehouse Stock", href: "/warehouse/stock" },
+      { title: "Goods Inward", href: "/warehouse/inward" },
+      { title: "Stock Transfers", href: "/warehouse/transfers" },
+      { title: "Warehouse Stock Audit", href: "/warehouse/audit" },
+      { title: "Batches & Expiry", href: "/warehouse/expiry" },
+      { title: "Movement History", href: "/warehouse/movements" },
+    ],
   },
   {
     title: "Billing & Invoicing",
@@ -64,36 +70,52 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Receipt,
   },
   {
-    title: "Purchase Register",
-    href: "/purchases",
-    icon: ClipboardList,
+    title: "Customers",
+    href: "/customers",
+    icon: Users,
   },
   {
-    title: "Expenses",
-    href: "/expenses",
-    icon: WalletCards,
+    title: "Equipment Rental",
+    href: "/rentals",
+    icon: Wrench,
   },
   {
-    title: "Cashbook",
+    title: "Reports",
+    href: "/reports",
+    icon: FolderArchive,
+    children: [
+      { title: "Purchase Reports", href: "/reports/purchases" },
+      { title: "Sales Reports", href: "/reports/sales" },
+      { title: "Inventory Reports", href: "/reports/inventory" },
+      { title: "Warehouse Reports", href: "/reports/warehouse" },
+      { title: "Supplier Reports", href: "/reports/suppliers" },
+      { title: "Customer / Khata Reports", href: "/reports/customers" },
+      { title: "Expense Reports", href: "/reports/expenses" },
+      { title: "Cashbook Reports", href: "/reports/cashbook" },
+      { title: "Stock Movement Reports", href: "/reports/movements" },
+    ],
+  },
+  {
+    title: "Finance",
     href: "/cashbook",
     icon: Landmark,
-  },
-  {
-    title: "Returns Management",
-    href: "/returns",
-    icon: RotateCcw,
-  },
-  {
-    title: "Employees",
-    href: "/employees",
-    icon: UserCheck,
-    badge: "RBAC",
-    badgeVariant: "agri",
+    children: [
+      { title: "Purchase Register", href: "/purchases" },
+      { title: "Supplier Management", href: "/suppliers" },
+      { title: "Cashbook", href: "/cashbook" },
+      { title: "Expenses", href: "/expenses" },
+      { title: "Financial Reports", href: "/cashbook/reports" },
+    ],
   },
   {
     title: "Settings",
     href: "/settings",
     icon: Settings,
+    children: [
+      { title: "Shop Settings", href: "/settings" },
+      { title: "Employee Management", href: "/employees" },
+      { title: "Access Management", href: "/employees?tab=roles" },
+    ],
   },
 ];
 
@@ -103,20 +125,48 @@ interface SidebarProps {
   className?: string;
 }
 
+function isPathMatch(pathname: string, href: string): boolean {
+  const baseHref = href.split("?")[0];
+  if (href.includes("?")) return false;
+  if (baseHref === "/") return pathname === "/";
+  if (pathname === baseHref) return true;
+  // Avoid /cashbook matching /cashbook/reports as exact child highlight
+  if (baseHref === "/cashbook" && pathname.startsWith("/cashbook/reports")) return false;
+  if (baseHref === "/inventory" && pathname.startsWith("/inventory/")) return false;
+  return pathname.startsWith(baseHref + "/");
+}
+
 export function Sidebar({ collapsed, onToggleCollapse, className }: SidebarProps) {
   const pathname = usePathname();
+  const [expandedGroups, setExpandedGroups] = React.useState<Record<string, boolean>>({});
+
+  const isGroupExpanded = (item: NavItem): boolean => {
+    if (expandedGroups[item.title] !== undefined) {
+      return expandedGroups[item.title];
+    }
+    if (item.children) {
+      return item.children.some((c) => isPathMatch(pathname, c.href)) || isPathMatch(pathname, item.href);
+    }
+    return false;
+  };
+
+  const toggleGroup = (item: NavItem) => {
+    const currentlyExpanded = isGroupExpanded(item);
+    setExpandedGroups((prev) => ({ ...prev, [item.title]: !currentlyExpanded }));
+  };
 
   return (
     <motion.aside
-      animate={{ width: collapsed ? 80 : 280 }}
+      initial={false}
+      animate={{ width: collapsed ? 76 : 260 }}
       transition={{ duration: 0.2, ease: "easeInOut" }}
       className={cn(
-        "fixed inset-y-0 left-0 z-30 hidden lg:flex flex-col h-screen h-[100dvh] border-r border-slate-200/90 bg-white select-none shrink-0 overflow-hidden shadow-xs",
+        "relative flex h-full flex-col border-r border-slate-200/80 bg-white select-none z-30",
         className
       )}
     >
       {/* Brand Header */}
-      <div className="flex h-16 shrink-0 items-center px-4 border-b border-slate-100 justify-between">
+      <div className="flex h-16 shrink-0 items-center justify-between px-4 border-b border-slate-100">
         <Link
           href="/"
           className="flex items-center gap-3 overflow-hidden text-left focus-visible:outline-none"
@@ -167,12 +217,89 @@ export function Sidebar({ collapsed, onToggleCollapse, className }: SidebarProps
 
       {/* Navigation Items */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1 overscroll-contain">
-        <div className={cn("px-3 pb-2 text-[11px] font-semibold tracking-wider uppercase text-slate-400", collapsed && "text-center")}>
+        <div
+          className={cn(
+            "px-3 pb-2 text-[11px] font-semibold tracking-wider uppercase text-slate-400",
+            collapsed && "text-center"
+          )}
+        >
           {collapsed ? "•••" : "Menu"}
         </div>
+
         {NAV_ITEMS.map((item) => {
-          const isActive = pathname === item.href;
           const Icon = item.icon;
+          const hasChildren = Boolean(item.children && item.children.length > 0);
+          const childActive = hasChildren
+            ? item.children!.some((c) => isPathMatch(pathname, c.href))
+            : false;
+          const isActive = hasChildren
+            ? childActive || isPathMatch(pathname, item.href)
+            : isPathMatch(pathname, item.href);
+          const expanded = hasChildren && !collapsed && isGroupExpanded(item);
+
+          if (hasChildren && !collapsed) {
+            return (
+              <div key={item.title} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(item)}
+                  className={cn(
+                    "group relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#176B3A]",
+                    isActive
+                      ? "bg-[#EAF5EE] text-[#176B3A] shadow-xs font-semibold"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  )}
+                >
+                  {isActive && (
+                    <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-[#176B3A]" />
+                  )}
+                  <Icon
+                    className={cn(
+                      "h-4 w-4 shrink-0 transition-colors",
+                      isActive ? "text-[#176B3A]" : "text-slate-400 group-hover:text-slate-700"
+                    )}
+                  />
+                  <span className="flex-1 text-left truncate">{item.title}</span>
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 text-slate-400 transition-transform duration-150",
+                      expanded && "rotate-180 text-[#176B3A]"
+                    )}
+                  />
+                </button>
+
+                <AnimatePresence initial={false}>
+                  {expanded && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.15 }}
+                      className="overflow-hidden pl-7 pr-1 space-y-0.5"
+                    >
+                      {item.children!.map((sub) => {
+                        const subActive = isPathMatch(pathname, sub.href);
+                        return (
+                          <Link
+                            key={sub.href}
+                            href={sub.href}
+                            className={cn(
+                              "block rounded-md px-2.5 py-1.5 text-[11.5px] transition-colors",
+                              subActive
+                                ? "bg-emerald-50 text-[#176B3A] font-semibold border-l-2 border-[#176B3A]"
+                                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                            )}
+                          >
+                            {sub.title}
+                          </Link>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            );
+          }
 
           return (
             <Link
@@ -186,7 +313,6 @@ export function Sidebar({ collapsed, onToggleCollapse, className }: SidebarProps
                   : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
               )}
             >
-              {/* Active Bar indicator */}
               {isActive && (
                 <motion.div
                   layoutId="activeNavIndicator"
@@ -197,9 +323,7 @@ export function Sidebar({ collapsed, onToggleCollapse, className }: SidebarProps
               <Icon
                 className={cn(
                   "h-4 w-4 shrink-0 transition-colors",
-                  isActive
-                    ? "text-[#176B3A]"
-                    : "text-slate-400 group-hover:text-slate-700"
+                  isActive ? "text-[#176B3A]" : "text-slate-400 group-hover:text-slate-700"
                 )}
               />
 
@@ -246,11 +370,7 @@ export function Sidebar({ collapsed, onToggleCollapse, className }: SidebarProps
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
         >
           {!collapsed && <span>Collapse Sidebar</span>}
-          {collapsed ? (
-            <ChevronRight className="h-4 w-4" />
-          ) : (
-            <ChevronLeft className="h-4 w-4" />
-          )}
+          {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
         </button>
       </div>
     </motion.aside>

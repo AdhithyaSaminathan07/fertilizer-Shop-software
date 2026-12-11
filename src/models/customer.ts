@@ -12,6 +12,7 @@ export interface ICustomerDocument extends Document {
   email?: string;
   gstin?: string;
   outstandingCredit: number;
+  advanceBalance: number;
   totalPurchases: number;
   totalPaid: number;
   status: CustomerStatus;
@@ -79,6 +80,12 @@ const CustomerSchema = new Schema<ICustomerDocument>(
       type: Number,
       default: 0,
       min: [0, "Outstanding credit cannot be negative"],
+      index: true,
+    },
+    advanceBalance: {
+      type: Number,
+      default: 0,
+      min: [0, "Available advance cannot be negative"],
       index: true,
     },
     totalPurchases: {

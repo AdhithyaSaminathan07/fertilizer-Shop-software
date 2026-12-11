@@ -1,1161 +1,1612 @@
 "use client";
 
-import * as React from "react";
-import { useState, useEffect, useTransition } from "react";
+import React, { useCallback, useEffect, useMemo, useState, use } from "react";
 import Link from "next/link";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
-  Users,
-  Edit2,
+  User,
   Phone,
-  Mail,
   MapPin,
-  Building2,
-  Clock,
-  AlertCircle,
-  Receipt,
-  CreditCard,
-  FileText,
   Calendar,
-  CheckCircle2,
-  RefreshCw,
-  Search,
-  Plus,
-  RotateCcw,
-  Printer,
-  ChevronRight,
+  Edit2,
+  CreditCard,
+  ShoppingBag,
+  Wrench,
+  Clock,
+  Receipt,
+  FileText,
+  AlertTriangle,
   Eye,
-  Layers,
-  BookOpenText,
+  Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/ui/empty-state";
+import { useToast } from "@/components/ui/toast";
 import {
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
-  TableCell,
-} from "@/components/ui/table";
-import {
-  RecordRepaymentDialog,
-  ReversalDialog,
-  PaymentDetailsDialog,
   CustomerFormDialog,
+  RecordRepaymentDialog,
+  PaymentDetailsDialog,
+  ReceiveAdvanceDialog,
 } from "@/components/customers";
-import type {
-  ICustomer,
-  IKhataLedger,
-  IKhataLedgerEntry,
-  ICustomerPayment,
-  ICustomerStatement,
-} from "@/types/customer";
+import {
+  RentalAgreementDialog,
+  type RentalShopDetails,
+} from "@/components/rentals/rental-agreement-dialog";
+import type { ICustomer, ICustomerPayment } from "@/types/customer";
+import type { IEquipmentRental } from "@/types/rental";
 
-function round2(num: number): number {
-  return Math.round((num + Number.EPSILON) * 100) / 100;
+type ProfileTab =
+  | "overview"
+  | "purchases"
+  | "rentals"
+  | "payments"
+  | "advance"
+  | "activity";
+type ActivityFilter = "ALL" | "PURCHASE" | "RENTAL" | "PAYMENT";
+
+interface ProfileData {
+  customer: ICustomer & { id?: string; createdAt?: string };
+  summary: {
+    totalPurchases: number;
+    totalRentalCharges: number;
+    totalPaid: number;
+    outstandingBalance: number;
+    availableAdvance: number;
+    billCount: number;
+    rentalCount: number;
+  };
+  purchases: Array<{
+    id: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    status: string;
+    items: Array<{
+      name: string;
+      sku: string;
+      quantity: number;
+      unit: string;
+      unitSellingPrice: number;
+      total: number;
+    }>;
+    grandTotal: number;
+    amountPaid: number;
+    balanceDue: number;
+    paymentMethod: string;
+    paymentStatus: "PAID" | "PARTIAL" | "UNPAID" | "CANCELLED";
+  }>;
+  rentals: IEquipmentRental[];
+  ambiguousRentals: Array<{
+    id: string;
+    rentalNumber: string;
+    customerName: string;
+    customerPhone?: string;
+    reason: string;
+  }>;
+  payments: Array<{
+    id: string;
+    paymentNumber: string;
+    paymentDate: string;
+    amount: number;
+    paymentMethod: string;
+    transactionReference?: string;
+    status: string;
+    allocations: Array<{
+      saleId: string;
+      invoiceNumber: string;
+      invoiceDate: string;
+      allocatedAmount: number;
+    }>;
+    allocatedTotal: number;
+    unallocatedAmount: number;
+    notes?: string;
+  }>;
+  counterPayments: Array<{
+    id: string;
+    saleId: string;
+    invoiceNumber: string;
+    invoiceType: string;
+    paymentDate: string;
+    amount: number;
+    paymentMethod: string;
+    transactionReference?: string;
+    remainingBalance: number;
+  }>;
+  advanceDeposits: Array<{
+    id: string;
+    paymentNumber: string;
+    paymentDate: string;
+    amount: number;
+    settledOutstandingAmount?: number;
+    advanceCreditedAmount?: number;
+    amountUsed: number;
+    remainingAdvanceAmount: number;
+    refundedAmount: number;
+    paymentMethod: string;
+    transactionReference?: string;
+    status: string;
+    allocations?: Array<{
+      saleId: string;
+      invoiceNumber: string;
+      invoiceDate: string;
+      allocatedAmount: number;
+    }>;
+    advanceUsage: Array<{
+      saleId: string;
+      invoiceNumber: string;
+      invoiceDate: string;
+      amountUsed: number;
+      usedAt: string;
+    }>;
+    notes?: string;
+  }>;
+  activityTimeline: Array<{
+    id: string;
+    category: "PURCHASE" | "RENTAL" | "PAYMENT";
+    type:
+      | "PURCHASE"
+      | "RENTAL_ISSUED"
+      | "RENTAL_RETURNED"
+      | "PAYMENT"
+      | "INVOICE_CANCELLED";
+    title: string;
+    description: string;
+    amount?: number;
+    referenceNumber?: string;
+    linkHref?: string;
+    rentalId?: string;
+    timestamp: string;
+    status?: string;
+  }>;
 }
 
-function formatINR(val: number): string {
+function formatCurrency(val: number): string {
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
   }).format(val || 0);
 }
 
-function formatDate(dateStr: string | Date | undefined): string {
-  if (!dateStr) return "-";
-  try {
-    return new Date(dateStr).toLocaleDateString("en-IN", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    });
-  } catch {
-    return String(dateStr);
-  }
+function formatDateIST(val?: string | Date | null): string {
+  if (!val) return "—";
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).format(d);
 }
 
-function CustomerProfileContent() {
-  const params = useParams();
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const id = params?.id as string;
+function formatTimeIST(val?: string | Date | null): string {
+  if (!val) return "";
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(d);
+}
 
-  const initialTab =
-    (searchParams.get("tab") as "khata" | "invoices" | "payments" | "statement") || "khata";
-  const [activeTab, setActiveTab] = useState<"khata" | "invoices" | "payments" | "statement">(
-    ["khata", "invoices", "payments", "statement"].includes(initialTab) ? initialTab : "khata"
-  );
+export default function CustomerProfilePage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = use(params);
+  const toast = useToast();
 
-  // Profile data
-  const [customer, setCustomer] = useState<ICustomer | null>(null);
-  const [profileStats, setProfileStats] = useState<{
-    totalInvoices: number;
-    unpaidInvoices: number;
-    totalRepayments: number;
-  }>({ totalInvoices: 0, unpaidInvoices: 0, totalRepayments: 0 });
+  const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [shop, setShop] = useState<RentalShopDetails>({
+    shopName: "KASI Agri Agencies",
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Khata ledger state
-  const [ledger, setLedger] = useState<IKhataLedger | null>(null);
-  const [ledgerLoading, setLedgerLoading] = useState(false);
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
+  const [activeTab, setActiveTab] = useState<ProfileTab>("overview");
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>("ALL");
 
-  // Invoices state
-  const [invoices, setInvoices] = useState<any[]>([]);
-  const [invoicesLoading, setInvoicesLoading] = useState(false);
-
-  // Repayments state
-  const [payments, setPayments] = useState<ICustomerPayment[]>([]);
-  const [paymentsLoading, setPaymentsLoading] = useState(false);
-
-  // Statement state
-  const [statement, setStatement] = useState<ICustomerStatement | null>(null);
-  const [statementLoading, setStatementLoading] = useState(false);
-
-  // Dialogs
-  const [isEditCustomerOpen, setIsEditCustomerOpen] = useState(false);
-  const [isRecordRepaymentOpen, setIsRecordRepaymentOpen] = useState(false);
-  const [selectedPaymentForDetails, setSelectedPaymentForDetails] =
+  // Modals
+  const [editOpen, setEditOpen] = useState(false);
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const [advanceOpen, setAdvanceOpen] = useState(false);
+  const [agreementRental, setAgreementRental] =
+    useState<IEquipmentRental | null>(null);
+  const [selectedPayment, setSelectedPayment] =
     useState<ICustomerPayment | null>(null);
-  const [isPaymentDetailsOpen, setIsPaymentDetailsOpen] = useState(false);
-  const [paymentForReversal, setPaymentForReversal] = useState<ICustomerPayment | null>(null);
-  const [isReversalOpen, setIsReversalOpen] = useState(false);
 
-  const [refreshKey, setRefreshKey] = useState(0);
+  const loadProfile = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [profRes, setRes] = await Promise.all([
+        fetch(`/api/customers/${id}/profile`, { cache: "no-store" }),
+        fetch("/api/settings", { cache: "no-store" }),
+      ]);
+      const profJson = await profRes.json();
+      const setJson = await setRes.json().catch(() => null);
 
-  // 1. Load customer profile
-  useEffect(() => {
-    if (!id) return;
-    let isMounted = true;
+      if (!profRes.ok || !profJson.success) {
+        throw new Error(profJson.error || "Failed to load customer profile");
+      }
+      setProfile(profJson.data);
 
-    fetch(`/api/customers/${id}`, { credentials: "same-origin" })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!isMounted) return;
-        setLoading(false);
-        if (data.success && data.data) {
-          setCustomer(data.data.customer);
-          if (data.data.stats) {
-            setProfileStats(data.data.stats);
-          }
-        } else {
-          setError(data.error?.message || "Customer not found");
-        }
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setLoading(false);
-        setError("Failed to load customer profile");
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [id, refreshKey]);
-
-  // 2. Load Khata Ledger when tab is active
-  useEffect(() => {
-    if (!id || activeTab !== "khata") return;
-    let isMounted = true;
-
-    const q = new URLSearchParams();
-    if (fromDate) q.set("fromDate", fromDate);
-    if (toDate) q.set("toDate", toDate);
-
-    fetch(`/api/customers/${id}/ledger?${q.toString()}`, { credentials: "same-origin" })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!isMounted) return;
-        if (data.success && data.data) {
-          setLedger(data.data);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (isMounted) setLedgerLoading(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [id, activeTab, fromDate, toDate, refreshKey]);
-
-  // 3. Load Invoices when tab is active
-  useEffect(() => {
-    if (!id || activeTab !== "invoices") return;
-    let isMounted = true;
-
-    fetch(`/api/sales?customer=${id}&limit=100`, { credentials: "same-origin" })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!isMounted) return;
-        if (data.success && data.data) {
-          setInvoices(data.data.sales || []);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (isMounted) setInvoicesLoading(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [id, activeTab, refreshKey]);
-
-  // 4. Load Repayments when tab is active
-  useEffect(() => {
-    if (!id || activeTab !== "payments") return;
-    let isMounted = true;
-
-    fetch(`/api/customers/payments?customerId=${id}&limit=100`, { credentials: "same-origin" })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!isMounted) return;
-        if (data.success && data.data) {
-          setPayments(data.data.payments || []);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (isMounted) setPaymentsLoading(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [id, activeTab, refreshKey]);
-
-  // 5. Load Statement when tab is active
-  useEffect(() => {
-    if (!id || activeTab !== "statement") return;
-    let isMounted = true;
-
-    const q = new URLSearchParams();
-    if (fromDate) q.set("fromDate", fromDate);
-    if (toDate) q.set("toDate", toDate);
-
-    fetch(`/api/customers/${id}/statement?${q.toString()}`, { credentials: "same-origin" })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!isMounted) return;
-        if (data.success && data.data) {
-          setStatement(data.data);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (isMounted) setStatementLoading(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [id, activeTab, fromDate, toDate, refreshKey]);
-
-  const handlePrint = () => {
-    if (typeof window !== "undefined") {
-      window.print();
+      if (
+        setRes.ok &&
+        setJson?.success &&
+        setJson.data?.settings?.businessProfile
+      ) {
+        const bp = setJson.data.settings.businessProfile;
+        setShop({
+          shopName: bp.shopName || "KASI Agri Agencies",
+          proprietorName: bp.proprietorName,
+          phone: bp.phone,
+          address: bp.address,
+          city: bp.city,
+          state: bp.state,
+          pincode: bp.pincode,
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to load customer profile";
+      setError(msg);
+      toast.error(msg, "Error");
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [id, toast]);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile]);
+
+  const filteredTimeline = useMemo(() => {
+    if (!profile) return [];
+    if (activityFilter === "ALL") return profile.activityTimeline;
+    return profile.activityTimeline.filter(
+      (item) => item.category === activityFilter
+    );
+  }, [profile, activityFilter]);
 
   if (loading) {
     return (
-      <div className="py-20 text-center text-slate-500">
-        <RefreshCw className="w-8 h-8 animate-spin mx-auto mb-3 text-emerald-600" />
-        <p className="text-sm">Loading customer Khata profile...</p>
+      <div className="space-y-4 pb-10">
+        <Skeleton className="h-8 w-48" />
+        <Skeleton className="h-32 w-full" />
+        <Skeleton className="h-64 w-full" />
       </div>
     );
   }
 
-  if (error || !customer) {
+  if (error || !profile) {
     return (
-      <div className="py-20 text-center space-y-4">
-        <AlertCircle className="w-10 h-10 text-red-500 mx-auto" />
-        <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-          {error || "Customer Not Found"}
-        </h2>
-        <Button onClick={() => router.push("/customers")} variant="outline">
-          <ArrowLeft className="w-4 h-4 mr-2" />
+      <div className="max-w-xl mx-auto py-14 text-center space-y-4">
+        <Card className="p-6 border-red-200 bg-red-50 text-red-700 text-sm">
+          {error || "Customer not found"}
+        </Card>
+        <Link
+          href="/customers"
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#176B3A] hover:underline"
+        >
+          <ArrowLeft className="h-4 w-4" />
           Back to Customers
-        </Button>
+        </Link>
       </div>
     );
   }
 
-  const hasCredit = (customer.outstandingCredit || 0) > 0;
+  const { customer, summary, purchases, rentals, ambiguousRentals, payments, advanceDeposits, counterPayments } =
+    profile;
+  const fullAddress = [
+    customer.village,
+    customer.address,
+    customer.district,
+    customer.state,
+    customer.pincode,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  const tabs: { key: ProfileTab; label: string; count?: number }[] = [
+    { key: "overview", label: "Overview" },
+    { key: "purchases", label: "Purchase History", count: purchases.length },
+    {
+      key: "rentals",
+      label: "Equipment Rental History",
+      count: rentals.length,
+    },
+    {
+      key: "payments",
+      label: "Payments",
+      count: payments.length + counterPayments.length,
+    },
+    {
+      key: "advance",
+      label: "Advance History",
+      count: advanceDeposits.length,
+    },
+    {
+      key: "activity",
+      label: "Activity Timeline",
+      count: profile.activityTimeline.length,
+    },
+  ];
 
   return (
-    <div className="space-y-6">
-      {/* Print stylesheet override for clean statement printing */}
-      <style jsx global>{`
-        @media print {
-          body * {
-            visibility: hidden;
-          }
-          #printable-statement,
-          #printable-statement * {
-            visibility: visible;
-          }
-          #printable-statement {
-            position: absolute;
-            left: 0;
-            top: 0;
-            width: 100%;
-            margin: 0;
-            padding: 20px;
-            background: white !important;
-            color: black !important;
-          }
-          .no-print {
-            display: none !important;
-          }
-        }
-      `}</style>
+    <div className="space-y-5 pb-10 min-w-0">
+      {/* Top Back Link & Profile Header */}
+      <div className="space-y-3">
+        <Link
+          href="/customers"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#176B3A]"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Customers
+        </Link>
 
-      {/* Top Navigation & Profile Header (Hidden in Print) */}
-      <div className="no-print space-y-4">
-        <div className="flex items-center gap-2">
-          <Link
-            href="/customers"
-            className="text-xs text-slate-500 hover:text-emerald-600 flex items-center gap-1 font-medium"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Customer Directory</span>
-          </Link>
-          <span className="text-slate-300">/</span>
-          <span className="text-xs text-slate-700 dark:text-slate-300 font-semibold">
-            {customer.name}
-          </span>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-start gap-3">
-            <div className="w-12 h-12 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-700 dark:text-emerald-300 font-bold text-lg shrink-0">
-              {customer.name.slice(0, 2).toUpperCase()}
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+        <Card className="p-4 sm:p-5 border-slate-200 bg-white">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
                   {customer.name}
                 </h1>
                 <Badge
-                  variant={customer.status === "ACTIVE" ? "agri" : "neutral"}
-                  className="text-xs"
+                  className={
+                    customer.status === "ACTIVE"
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-slate-100 text-slate-600 border border-slate-200"
+                  }
                 >
-                  {customer.status}
+                  {customer.status === "ACTIVE" ? "Active" : "Inactive"}
                 </Badge>
               </div>
-
-              <div className="flex items-center gap-4 text-xs text-slate-500 mt-1 flex-wrap">
-                <div className="flex items-center gap-1 text-slate-700 dark:text-slate-300">
-                  <Phone className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{customer.phone}</span>
-                </div>
-                {customer.village && (
-                  <div className="flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{customer.village}</span>
-                    {customer.district && <span>, {customer.district}</span>}
-                  </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                <span className="inline-flex items-center gap-1">
+                  <Phone className="h-3.5 w-3.5 text-slate-400" />
+                  {customer.phone}
+                </span>
+                {fullAddress && (
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    <span>{fullAddress}</span>
+                  </span>
                 )}
-                {customer.gstin && (
-                  <div className="flex items-center gap-1 font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-                    GSTIN: {customer.gstin}
-                  </div>
-                )}
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                  Registered {formatDateIST(customer.createdAt)}
+                </span>
               </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {hasCredit && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <Button
-                onClick={() => setIsRecordRepaymentOpen(true)}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setEditOpen(true)}
               >
-                <CreditCard className="w-4 h-4 mr-1.5" />
-                Record Repayment
+                <Edit2 className="h-3.5 w-3.5 mr-1.5" />
+                Edit Customer
               </Button>
-            )}
-
-            <Button
-              variant="outline"
-              onClick={() => setIsEditCustomerOpen(true)}
-              className="text-xs"
-            >
-              <Edit2 className="w-3.5 h-3.5 mr-1.5" />
-              Edit Profile
-            </Button>
-
-            <Button
-              variant="outline"
-              onClick={() => {
-                setActiveTab("statement");
-              }}
-              className="text-xs"
-            >
-              <Printer className="w-3.5 h-3.5 mr-1.5" />
-              Statement
-            </Button>
-          </div>
-        </div>
-
-        {/* Customer Balance KPI Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card className="border-amber-200 dark:border-amber-900/50 bg-amber-50/20">
-            <CardContent className="p-4">
-              <div className="text-xs font-semibold text-amber-700 dark:text-amber-400 flex items-center justify-between">
-                <span>Outstanding Khata Balance</span>
-                {hasCredit && <AlertCircle className="w-4 h-4 text-amber-600" />}
-              </div>
-              <div className="text-2xl font-bold text-amber-900 dark:text-amber-200 mt-1">
-                {formatINR(customer.outstandingCredit || 0)}
-              </div>
-              <div className="text-[11px] text-amber-700/80 mt-0.5">
-                {profileStats.unpaidInvoices} unsettled invoice(s)
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-xs text-slate-500 font-medium">Cumulative Purchases</div>
-              <div className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
-                {formatINR(customer.totalPurchases || 0)}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                {profileStats.totalInvoices} sales invoices
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-xs text-slate-500 font-medium">Total Paid / Repaid</div>
-              <div className="text-2xl font-bold text-emerald-600 mt-1">
-                {formatINR(customer.totalPaid || 0)}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                {profileStats.totalRepayments} repayment voucher(s)
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-xs text-slate-500 font-medium">Khata Status</div>
-              <div className="text-lg font-bold mt-1.5 flex items-center gap-1.5">
-                {hasCredit ? (
-                  <span className="text-amber-600 flex items-center gap-1">
-                    <Clock className="w-4 h-4" /> Credit Active
-                  </span>
-                ) : (
-                  <span className="text-emerald-600 flex items-center gap-1">
-                    <CheckCircle2 className="w-4 h-4" /> All Settled
-                  </span>
-                )}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1">
-                Purchases = Paid + Outstanding
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Tab Navigation */}
-        <div className="border-b border-slate-200 dark:border-slate-800">
-          <nav className="flex space-x-6">
-            <button
-              onClick={() => setActiveTab("khata")}
-              className={`pb-3 text-sm font-semibold border-b-2 flex items-center gap-2 transition-all ${
-                activeTab === "khata"
-                  ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <BookOpenText className="w-4 h-4" />
-              <span>Khata Ledger</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab("invoices")}
-              className={`pb-3 text-sm font-semibold border-b-2 flex items-center gap-2 transition-all ${
-                activeTab === "invoices"
-                  ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Receipt className="w-4 h-4" />
-              <span>Sales Invoices</span>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600">
-                {profileStats.totalInvoices}
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab("payments")}
-              className={`pb-3 text-sm font-semibold border-b-2 flex items-center gap-2 transition-all ${
-                activeTab === "payments"
-                  ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <CreditCard className="w-4 h-4" />
-              <span>Repayment Vouchers</span>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600">
-                {profileStats.totalRepayments}
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab("statement")}
-              className={`pb-3 text-sm font-semibold border-b-2 flex items-center gap-2 transition-all ${
-                activeTab === "statement"
-                  ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Printer className="w-4 h-4" />
-              <span>Statement View</span>
-            </button>
-          </nav>
-        </div>
-      </div>
-
-      {/* TAB 1: KHATA LEDGER */}
-      {activeTab === "khata" && (
-        <div className="space-y-4 no-print">
-          {/* Ledger Date Filter */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold text-slate-700 dark:text-slate-300">Period:</span>
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-500">From:</span>
-                <Input
-                  type="date"
-                  value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
-                  className="h-8 text-xs w-36"
-                />
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-500">To:</span>
-                <Input
-                  type="date"
-                  value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
-                  className="h-8 text-xs w-36"
-                />
-              </div>
-              {(fromDate || toDate) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAdvanceOpen(true)}
+                className="border-emerald-200 text-[#176B3A] hover:bg-emerald-50"
+              >
+                <Wallet className="h-3.5 w-3.5 mr-1.5" />
+                Receive Advance
+              </Button>
+              {summary.outstandingBalance > 0 && (
                 <Button
-                  variant="ghost"
+                  type="button"
                   size="sm"
-                  onClick={() => {
-                    setFromDate("");
-                    setToDate("");
-                  }}
-                  className="h-8 text-xs"
+                  onClick={() => setPaymentOpen(true)}
+                  className="bg-[#176B3A] hover:bg-[#12552e] text-white"
                 >
-                  Reset Period
+                  <CreditCard className="h-3.5 w-3.5 mr-1.5" />
+                  Record Payment
                 </Button>
               )}
             </div>
+          </div>
+        </Card>
+      </div>
 
-            <div className="flex items-center gap-2 justify-end">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setRefreshKey((k) => k + 1)}
-                className="h-8"
+      {/* Summary Cards (Outstanding Balance & Available Advance strictly separate) */}
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
+        <Card className="p-3.5 border-slate-200 bg-white">
+          <span className="text-[11px] font-medium text-slate-500 block">
+            Total Purchases
+          </span>
+          <span className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 block tabular-nums">
+            {formatCurrency(summary.totalPurchases)}
+          </span>
+        </Card>
+        <Card className="p-3.5 border-slate-200 bg-white">
+          <span className="text-[11px] font-medium text-slate-500 block">
+            Total Rental Charges
+          </span>
+          <span className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 block tabular-nums">
+            {formatCurrency(summary.totalRentalCharges)}
+          </span>
+        </Card>
+        <Card className="p-3.5 border-slate-200 bg-white">
+          <span className="text-[11px] font-medium text-slate-500 block">
+            Total Paid
+          </span>
+          <span className="text-base sm:text-lg font-bold text-[#176B3A] mt-0.5 block tabular-nums">
+            {formatCurrency(summary.totalPaid)}
+          </span>
+        </Card>
+        <Card className="p-3.5 border-slate-200 bg-white">
+          <span className="text-[11px] font-medium text-slate-500 block">
+            Outstanding Balance
+          </span>
+          <span
+            className={`text-base sm:text-lg font-bold mt-0.5 block tabular-nums ${
+              summary.outstandingBalance > 0
+                ? "text-amber-700"
+                : "text-slate-900"
+            }`}
+          >
+            {formatCurrency(summary.outstandingBalance)}
+          </span>
+        </Card>
+        <Card className="p-3.5 border-emerald-200 bg-emerald-50/40">
+          <span className="text-[11px] font-medium text-[#176B3A] block">
+            Available Advance
+          </span>
+          <span className="text-base sm:text-lg font-bold text-[#176B3A] mt-0.5 block tabular-nums">
+            {formatCurrency(summary.availableAdvance ?? 0)}
+          </span>
+        </Card>
+        <Card className="p-3.5 border-slate-200 bg-white">
+          <span className="text-[11px] font-medium text-slate-500 block">
+            Number of Bills
+          </span>
+          <span className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 block tabular-nums">
+            {summary.billCount}
+          </span>
+        </Card>
+        <Card className="p-3.5 border-slate-200 bg-white">
+          <span className="text-[11px] font-medium text-slate-500 block">
+            Number of Rentals
+          </span>
+          <span className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 block tabular-nums">
+            {summary.rentalCount}
+          </span>
+        </Card>
+      </div>
+
+      {/* Horizontally Scrollable Tabs (never overflows page width) */}
+      <div className="min-w-0 w-full border-b border-slate-200">
+        <nav
+          aria-label="Customer Profile Sections"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2"
+        >
+          {tabs.map((tab) => {
+            const active = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 ${
+                  active
+                    ? "bg-[#176B3A] text-white"
+                    : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Ledger Content */}
-          {ledgerLoading ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
-              Reconciling Khata ledger transactions...
-            </div>
-          ) : !ledger ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              No ledger data available.
-            </div>
-          ) : (
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-950 shadow-sm">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Transaction Particulars</TableHead>
-                    <TableHead>Reference #</TableHead>
-                    <TableHead className="text-right">Debit (Credit Given)</TableHead>
-                    <TableHead className="text-right">Credit (Repaid)</TableHead>
-                    <TableHead className="text-right">Running Balance</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {/* Opening Balance Row */}
-                  <TableRow className="bg-slate-50/80 dark:bg-slate-900/80 font-medium">
-                    <TableCell className="text-slate-500 text-xs">
-                      {formatDate(ledger.periodFrom || "—")}
-                    </TableCell>
-                    <TableCell colSpan={2} className="text-slate-700 dark:text-slate-300 font-semibold">
-                      Opening Balance as of {formatDate(ledger.periodFrom || "beginning")}
-                    </TableCell>
-                    <TableCell className="text-right text-slate-400">—</TableCell>
-                    <TableCell className="text-right text-slate-400">—</TableCell>
-                    <TableCell className="text-right font-bold text-slate-900 dark:text-slate-100">
-                      {formatINR(ledger.openingBalance)}
-                    </TableCell>
-                  </TableRow>
-
-                  {/* Ledger Entries */}
-                  {ledger.transactions.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="py-8 text-center text-xs text-slate-500">
-                        No transactions recorded in this date range.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    ledger.transactions.map((entry) => {
-                      const isReversed = entry.status === "REVERSED";
-
-                      return (
-                        <TableRow
-                          key={entry.id}
-                          className={`hover:bg-slate-50/50 ${
-                            isReversed ? "opacity-50 line-through" : ""
-                          }`}
-                        >
-                          <TableCell className="text-xs text-slate-600 dark:text-slate-400">
-                            {formatDate(entry.date)}
-                          </TableCell>
-
-                          <TableCell>
-                            <div className="font-medium text-slate-900 dark:text-slate-100 text-xs">
-                              {entry.label}
-                            </div>
-                            {isReversed && (
-                              <Badge variant="danger" className="text-[9px] text-red-600 border-red-300">
-                                REVERSED
-                              </Badge>
-                            )}
-                          </TableCell>
-
-                          <TableCell>
-                            <span className="font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                              {entry.reference}
-                            </span>
-                          </TableCell>
-
-                          <TableCell className="text-right font-medium text-amber-700 dark:text-amber-400">
-                            {entry.debitAmount > 0 ? formatINR(entry.debitAmount) : "—"}
-                          </TableCell>
-
-                          <TableCell className="text-right font-medium text-emerald-700 dark:text-emerald-400">
-                            {entry.creditAmount > 0 ? formatINR(entry.creditAmount) : "—"}
-                          </TableCell>
-
-                          <TableCell className="text-right font-bold text-slate-900 dark:text-slate-100">
-                            {formatINR(entry.runningBalance)}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })
-                  )}
-                </TableBody>
-              </Table>
-
-              {/* Ledger Summary Footer */}
-              <div className="p-4 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-                <div>
-                  <span className="text-slate-500 block">Total Credit Given:</span>
-                  <span className="font-bold text-amber-700 dark:text-amber-400 text-sm">
-                    {formatINR(ledger.totalCreditGiven)}
+                <span>{tab.label}</span>
+                {tab.count !== undefined && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                      active
+                        ? "bg-white/20 text-white"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {tab.count}
                   </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Total Repayments:</span>
-                  <span className="font-bold text-emerald-700 dark:text-emerald-400 text-sm">
-                    {formatINR(ledger.totalPaymentsReceived)}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Net Period Change:</span>
-                  <span className="font-semibold text-slate-800 dark:text-slate-200 text-sm">
-                    {formatINR(ledger.totalCreditGiven - ledger.totalPaymentsReceived)}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block font-semibold">Closing Balance:</span>
-                  <span className="font-bold text-emerald-800 dark:text-emerald-300 text-base">
-                    {formatINR(ledger.closingBalance)}
-                  </span>
-                </div>
-              </div>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* TAB 1: OVERVIEW */}
+      {activeTab === "overview" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <Card className="lg:col-span-5 p-4 sm:p-5 border-slate-200 bg-white space-y-3">
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-2.5">
+              <User className="h-4 w-4 text-[#176B3A]" />
+              Customer Information
+            </h2>
+            <dl className="grid grid-cols-3 gap-y-2.5 text-xs">
+              <dt className="text-slate-500">Name</dt>
+              <dd className="col-span-2 font-semibold text-slate-900">
+                {customer.name}
+              </dd>
+
+              <dt className="text-slate-500">Phone</dt>
+              <dd className="col-span-2 font-medium text-slate-900">
+                {customer.phone}
+              </dd>
+
+              <dt className="text-slate-500">Village / Address</dt>
+              <dd className="col-span-2 text-slate-700">
+                {fullAddress || "—"}
+              </dd>
+
+              <dt className="text-slate-500">Status</dt>
+              <dd className="col-span-2">
+                <Badge
+                  className={
+                    customer.status === "ACTIVE"
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-slate-100 text-slate-600 border border-slate-200"
+                  }
+                >
+                  {customer.status === "ACTIVE" ? "Active" : "Inactive"}
+                </Badge>
+              </dd>
+
+              <dt className="text-slate-500">Registered</dt>
+              <dd className="col-span-2 text-slate-700">
+                {formatDateIST(customer.createdAt)}
+              </dd>
+
+              {customer.notes && (
+                <>
+                  <dt className="text-slate-500">Notes</dt>
+                  <dd className="col-span-2 text-slate-700">
+                    {customer.notes}
+                  </dd>
+                </>
+              )}
+            </dl>
+          </Card>
+
+          <Card className="lg:col-span-7 p-4 sm:p-5 border-slate-200 bg-white space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                <Clock className="h-4 w-4 text-[#176B3A]" />
+                Recent Activity
+              </h2>
+              <button
+                type="button"
+                onClick={() => setActiveTab("activity")}
+                className="text-xs font-semibold text-[#176B3A] hover:underline"
+              >
+                View Full Timeline →
+              </button>
             </div>
-          )}
-        </div>
-      )}
 
-      {/* TAB 2: SALES INVOICES */}
-      {activeTab === "invoices" && (
-        <div className="space-y-4 no-print">
-          {invoicesLoading ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
-              Loading customer sales invoices...
-            </div>
-          ) : invoices.length === 0 ? (
-            <div className="py-12 text-center text-slate-500 border border-dashed rounded-xl">
-              No sales invoices found for this customer.
-            </div>
-          ) : (
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-950 shadow-sm">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Invoice #</TableHead>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Billing Type</TableHead>
-                    <TableHead className="text-right">Grand Total</TableHead>
-                    <TableHead className="text-right">Repaid Amount</TableHead>
-                    <TableHead className="text-right">Outstanding</TableHead>
-                    <TableHead>Payment Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {invoices.map((inv) => {
-                    const statusColors: Record<string, string> = {
-                      PAID: "bg-emerald-50 text-emerald-700 border-emerald-200",
-                      PARTIALLY_PAID: "bg-amber-50 text-amber-700 border-amber-200",
-                      UNPAID: "bg-red-50 text-red-700 border-red-200",
-                    };
-
-                    const due =
-                      inv.outstandingAmount !== undefined
-                        ? inv.outstandingAmount
-                        : round2((inv.creditAmount ?? inv.grandTotal) - (inv.repaidAmount ?? 0));
-
-                    return (
-                      <TableRow key={inv._id || inv.id} className="hover:bg-slate-50/50">
-                        <TableCell className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {inv.invoiceNumber}
-                        </TableCell>
-                        <TableCell className="text-xs text-slate-600 dark:text-slate-400">
-                          {formatDate(inv.saleDate || inv.createdAt)}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="neutral" className="text-[10px]">
-                            {inv.paymentType}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right font-medium text-slate-900 dark:text-slate-100">
-                          {formatINR(inv.grandTotal)}
-                        </TableCell>
-                        <TableCell className="text-right font-medium text-emerald-600">
-                          {formatINR(inv.repaidAmount || 0)}
-                        </TableCell>
-                        <TableCell className="text-right font-bold text-amber-600">
-                          {formatINR(due)}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant="neutral"
-                            className={`text-[10px] ${
-                              statusColors[inv.paymentStatus] || "bg-slate-50 text-slate-700"
-                            }`}
-                          >
-                            {inv.paymentStatus}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: REPAYMENT VOUCHERS */}
-      {activeTab === "payments" && (
-        <div className="space-y-4 no-print">
-          {paymentsLoading ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
-              Loading customer repayment vouchers...
-            </div>
-          ) : payments.length === 0 ? (
-            <div className="py-12 text-center text-slate-500 border border-dashed rounded-xl">
-              No repayment vouchers recorded for this customer yet.
-            </div>
-          ) : (
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-950 shadow-sm">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Voucher #</TableHead>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Payment Method</TableHead>
-                    <TableHead>Reference / Cheque</TableHead>
-                    <TableHead className="text-right">Repayment Amount</TableHead>
-                    <TableHead>Allocations</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {payments.map((p) => {
-                    const isReversed = p.status === "REVERSED";
-
-                    return (
-                      <TableRow key={p._id} className="hover:bg-slate-50/50">
-                        <TableCell className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {p.paymentNumber}
-                        </TableCell>
-
-                        <TableCell className="text-xs text-slate-600 dark:text-slate-400">
-                          {formatDate(p.paymentDate)}
-                        </TableCell>
-
-                        <TableCell className="text-xs text-slate-700 dark:text-slate-300">
-                          {p.paymentMethod}
-                        </TableCell>
-
-                        <TableCell className="text-xs text-slate-500 font-mono">
-                          {p.transactionReference || "—"}
-                        </TableCell>
-
-                        <TableCell className="text-right font-bold text-emerald-600">
-                          {formatINR(p.amount)}
-                        </TableCell>
-
-                        <TableCell className="text-xs text-slate-500">
-                          {p.allocations?.length || 0} invoice(s)
-                        </TableCell>
-
-                        <TableCell>
-                          <Badge
-                            variant="neutral"
-                            className={`text-[10px] ${
-                              isReversed
-                                ? "bg-red-50 text-red-700 border-red-200"
-                                : "bg-emerald-50 text-emerald-700 border-emerald-200"
-                            }`}
-                          >
-                            {p.status}
-                          </Badge>
-                        </TableCell>
-
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-xs"
-                              onClick={() => {
-                                setSelectedPaymentForDetails(p);
-                                setIsPaymentDetailsOpen(true);
-                              }}
-                            >
-                              <Eye className="w-3 h-3 mr-1" />
-                              Details
-                            </Button>
-
-                            {!isReversed && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 text-xs text-amber-700 border-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30"
-                                onClick={() => {
-                                  setPaymentForReversal(p);
-                                  setIsReversalOpen(true);
-                                }}
-                              >
-                                <RotateCcw className="w-3 h-3 mr-1" />
-                                Reverse
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 4: PRINTABLE STATEMENT VIEW */}
-      {activeTab === "statement" && (
-        <div className="space-y-4">
-          <div className="no-print flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
-            <span className="text-slate-600 dark:text-slate-400">
-              Print-friendly customer Khata passbook / statement formatted for A4 print and audit records.
-            </span>
-            <Button
-              onClick={handlePrint}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white h-8 text-xs font-semibold"
-            >
-              <Printer className="w-3.5 h-3.5 mr-1.5" />
-              Print Statement
-            </Button>
-          </div>
-
-          {statementLoading ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
-              Generating printable statement...
-            </div>
-          ) : !statement ? (
-            <div className="py-12 text-center text-slate-500">Failed to load statement.</div>
-          ) : (
-            <div
-              id="printable-statement"
-              className="p-8 bg-white text-slate-900 rounded-xl border border-slate-200 shadow-sm max-w-4xl mx-auto space-y-6"
-            >
-              {/* Shop Header */}
-              <div className="border-b-2 border-slate-900 pb-4 flex justify-between items-start">
-                <div>
-                  <h2 className="text-xl font-bold uppercase tracking-wide text-slate-900">
-                    {statement.shop.shopName || "KASI AGRI AGENCIES"}
-                  </h2>
-                  <div className="text-xs text-slate-600 space-y-0.5 mt-1">
-                    {statement.shop.address && <p>{statement.shop.address}</p>}
-                    <p>
-                      {[
-                        statement.shop.village,
-                        statement.shop.district,
-                        statement.shop.state,
-                        statement.shop.pincode,
-                      ]
-                        .filter(Boolean)
-                        .join(", ")}
-                    </p>
-                    <p>Phone: {statement.shop.phone || "—"}</p>
-                    {statement.shop.gstin && (
-                      <p className="font-semibold text-slate-800">GSTIN: {statement.shop.gstin}</p>
+            {profile.activityTimeline.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                No purchases, rentals, or payments recorded yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {profile.activityTimeline.slice(0, 6).map((act) => (
+                  <div
+                    key={act.id}
+                    className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 truncate">
+                        {act.title}
+                      </p>
+                      <p className="text-slate-500 truncate">
+                        {formatDateIST(act.timestamp)} • {act.description}
+                      </p>
+                    </div>
+                    {act.amount !== undefined && (
+                      <span className="font-semibold text-slate-900 shrink-0 tabular-nums">
+                        {formatCurrency(act.amount)}
+                      </span>
                     )}
                   </div>
-                </div>
-
-                <div className="text-right">
-                  <div className="text-sm font-bold uppercase bg-slate-100 px-3 py-1 border border-slate-300 rounded inline-block">
-                    KHATA STATEMENT
-                  </div>
-                  <div className="text-xs text-slate-500 mt-2">
-                    Date: {formatDate(statement.generatedAt)}
-                  </div>
-                </div>
+                ))}
               </div>
+            )}
+          </Card>
+        </div>
+      )}
 
-              {/* Customer Info & Statement Period */}
-              <div className="grid grid-cols-2 gap-4 text-xs p-3.5 bg-slate-50 rounded-lg border border-slate-200">
-                <div>
-                  <span className="text-slate-500 font-semibold block uppercase text-[10px]">
-                    Customer Details:
-                  </span>
-                  <div className="font-bold text-sm text-slate-900 mt-0.5">
-                    {statement.customer.name}
-                  </div>
-                  <div className="text-slate-600">Phone: {statement.customer.phone}</div>
-                  {statement.customer.village && (
-                    <div className="text-slate-600">Village: {statement.customer.village}</div>
-                  )}
-                  {statement.customer.gstin && (
-                    <div className="text-slate-700 font-mono">GSTIN: {statement.customer.gstin}</div>
-                  )}
-                </div>
-
-                <div className="text-right">
-                  <span className="text-slate-500 font-semibold block uppercase text-[10px]">
-                    Statement Period:
-                  </span>
-                  <div className="font-semibold text-slate-900 mt-0.5">
-                    {statement.fromDate ? formatDate(statement.fromDate) : "Beginning"} to{" "}
-                    {statement.toDate ? formatDate(statement.toDate) : "Present"}
-                  </div>
-                  <div className="mt-2 text-slate-500">
-                    Net Outstanding:{" "}
-                    <span className="font-bold text-amber-700 text-sm">
-                      {formatINR(statement.closingBalance)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Statement Ledger Table */}
-              <div>
-                <table className="w-full text-xs text-left border-collapse border border-slate-300">
-                  <thead className="bg-slate-100 font-semibold text-slate-800 border-b border-slate-300">
-                    <tr>
-                      <th className="py-2 px-2.5 border-r border-slate-300">Date</th>
-                      <th className="py-2 px-2.5 border-r border-slate-300">Particulars</th>
-                      <th className="py-2 px-2.5 border-r border-slate-300">Ref #</th>
-                      <th className="py-2 px-2.5 text-right border-r border-slate-300">
-                        Debit (Credit Given)
-                      </th>
-                      <th className="py-2 px-2.5 text-right border-r border-slate-300">
-                        Credit (Repaid)
-                      </th>
-                      <th className="py-2 px-2.5 text-right">Balance</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    <tr className="bg-slate-50 font-semibold">
-                      <td className="py-1.5 px-2.5 border-r border-slate-300">
-                        {formatDate(statement.fromDate)}
-                      </td>
-                      <td colSpan={2} className="py-1.5 px-2.5 border-r border-slate-300">
-                        Opening Balance
-                      </td>
-                      <td className="py-1.5 px-2.5 text-right border-r border-slate-300">—</td>
-                      <td className="py-1.5 px-2.5 text-right border-r border-slate-300">—</td>
-                      <td className="py-1.5 px-2.5 text-right font-bold">
-                        {formatINR(statement.openingBalance)}
-                      </td>
-                    </tr>
-
-                    {statement.transactions.map((entry) => (
-                      <tr key={entry.id}>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300">
-                          {formatDate(entry.date)}
-                        </td>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300">
-                          {entry.label}
-                        </td>
-                        <td className="py-1.5 px-2.5 border-r border-slate-300 font-mono">
-                          {entry.reference}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-right border-r border-slate-300">
-                          {entry.debitAmount > 0 ? formatINR(entry.debitAmount) : "—"}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-right border-r border-slate-300">
-                          {entry.creditAmount > 0 ? formatINR(entry.creditAmount) : "—"}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-right font-semibold">
-                          {formatINR(entry.runningBalance)}
-                        </td>
+      {/* TAB 2: PURCHASE HISTORY (Normal Product Bills Only) */}
+      {activeTab === "purchases" && (
+        <div className="space-y-3">
+          {purchases.length === 0 ? (
+            <Card className="p-8 border-slate-200 bg-white">
+              <EmptyState
+                icon={<ShoppingBag className="h-8 w-8 text-slate-400" />}
+                title="No product purchases yet"
+                description="Normal billing invoices for this customer will appear here."
+              />
+            </Card>
+          ) : (
+            <>
+              <Card className="hidden md:block overflow-hidden border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-3 font-medium">Invoice #</th>
+                        <th className="px-4 py-3 font-medium">Date</th>
+                        <th className="px-4 py-3 font-medium">
+                          Products &amp; Quantities
+                        </th>
+                        <th className="px-4 py-3 font-medium text-right">
+                          Total Bill
+                        </th>
+                        <th className="px-4 py-3 font-medium text-right">
+                          Paid
+                        </th>
+                        <th className="px-4 py-3 font-medium text-right">
+                          Balance Due
+                        </th>
+                        <th className="px-4 py-3 font-medium">Status</th>
+                        <th className="px-4 py-3 font-medium text-right">
+                          Invoice
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                  <tfoot className="bg-slate-100 font-bold border-t-2 border-slate-300">
-                    <tr>
-                      <td colSpan={3} className="py-2 px-2.5 border-r border-slate-300">
-                        Totals
-                      </td>
-                      <td className="py-2 px-2.5 text-right border-r border-slate-300">
-                        {formatINR(statement.totalCreditGiven)}
-                      </td>
-                      <td className="py-2 px-2.5 text-right border-r border-slate-300">
-                        {formatINR(statement.totalPaymentsReceived)}
-                      </td>
-                      <td className="py-2 px-2.5 text-right font-bold text-amber-800">
-                        {formatINR(statement.closingBalance)}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-
-              {/* Statement Footer & Signatures */}
-              <div className="pt-8 flex justify-between items-end text-xs text-slate-600">
-                <div>
-                  <p>Customer Signature: _________________________</p>
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Thank you for your business with KASI AGRI AGENCIES.
-                  </p>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {purchases.map((p) => (
+                        <tr key={p.id} className="hover:bg-slate-50/60">
+                          <td className="px-4 py-3 font-semibold text-slate-900 align-top whitespace-nowrap">
+                            {p.invoiceNumber}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600 align-top whitespace-nowrap">
+                            {formatDateIST(p.invoiceDate)}
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <div className="space-y-1 text-xs">
+                              {p.items.map((it, idx) => (
+                                <div
+                                  key={`${p.id}-it-${idx}`}
+                                  className="flex justify-between gap-3"
+                                >
+                                  <span className="text-slate-800 font-medium">
+                                    {it.name}
+                                  </span>
+                                  <span className="text-slate-500 whitespace-nowrap">
+                                    {it.quantity} {it.unit}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-medium text-slate-900 align-top tabular-nums whitespace-nowrap">
+                            {formatCurrency(p.grandTotal)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-medium text-[#176B3A] align-top tabular-nums whitespace-nowrap">
+                            {formatCurrency(p.amountPaid)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-semibold text-slate-900 align-top tabular-nums whitespace-nowrap">
+                            {formatCurrency(p.balanceDue)}
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <Badge
+                              className={
+                                p.paymentStatus === "PAID"
+                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  : p.paymentStatus === "CANCELLED"
+                                    ? "bg-red-50 text-red-700 border border-red-200"
+                                    : "bg-amber-50 text-amber-700 border border-amber-200"
+                              }
+                            >
+                              {p.paymentStatus === "PAID"
+                                ? "Paid"
+                                : p.paymentStatus === "PARTIAL"
+                                  ? "Partial"
+                                  : p.paymentStatus === "CANCELLED"
+                                    ? "Cancelled"
+                                    : "Unpaid"}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 text-right align-top">
+                            <Link
+                              href={`/billing/${p.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 h-8 text-xs font-semibold text-[#176B3A] hover:bg-emerald-50"
+                            >
+                              <Receipt className="h-3.5 w-3.5" />
+                              Open
+                            </Link>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
+              </Card>
 
-                <div className="text-right">
-                  <p className="font-semibold">For {statement.shop.shopName || "KASI AGRI AGENCIES"}</p>
-                  <div className="h-12"></div>
-                  <p>Authorized Signatory</p>
-                </div>
+              <div className="grid grid-cols-1 gap-3 md:hidden">
+                {purchases.map((p) => (
+                  <Card
+                    key={p.id}
+                    className="p-4 border-slate-200 bg-white space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          {p.invoiceNumber}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          {formatDateIST(p.invoiceDate)}
+                        </p>
+                      </div>
+                      <Badge
+                        className={
+                          p.paymentStatus === "PAID"
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : p.paymentStatus === "CANCELLED"
+                              ? "bg-red-50 text-red-700 border border-red-200"
+                              : "bg-amber-50 text-amber-700 border border-amber-200"
+                        }
+                      >
+                        {p.paymentStatus === "PAID"
+                          ? "Paid"
+                          : p.paymentStatus === "PARTIAL"
+                            ? "Partial"
+                            : p.paymentStatus === "CANCELLED"
+                              ? "Cancelled"
+                              : "Unpaid"}
+                      </Badge>
+                    </div>
+
+                    <div className="space-y-1 text-xs border-t border-slate-100 pt-2">
+                      {p.items.map((it, idx) => (
+                        <div key={`${p.id}-m-${idx}`} className="flex justify-between">
+                          <span className="text-slate-800">{it.name}</span>
+                          <span className="text-slate-500">
+                            {it.quantity} {it.unit}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded p-2">
+                      <div>
+                        <span className="text-slate-500 block">Total</span>
+                        <strong className="tabular-nums">
+                          {formatCurrency(p.grandTotal)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Paid</span>
+                        <strong className="text-[#176B3A] tabular-nums">
+                          {formatCurrency(p.amountPaid)}
+                        </strong>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-slate-500 block">Balance</span>
+                        <strong className="tabular-nums">
+                          {formatCurrency(p.balanceDue)}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <Link
+                      href={`/billing/${p.id}`}
+                      className="w-full inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 h-9 text-xs font-semibold text-[#176B3A]"
+                    >
+                      <Receipt className="h-3.5 w-3.5 mr-1.5" />
+                      Open Invoice
+                    </Link>
+                  </Card>
+                ))}
               </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: EQUIPMENT RENTAL HISTORY */}
+      {activeTab === "rentals" && (
+        <div className="space-y-3">
+          {ambiguousRentals.length > 0 && (
+            <Card className="p-3.5 border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+              <div>
+                <p className="font-semibold">
+                  {ambiguousRentals.length} rental record(s) require manual review
+                </p>
+                <p className="text-amber-800 mt-0.5">
+                  {ambiguousRentals
+                    .map((a) => `${a.rentalNumber} (${a.reason})`)
+                    .join("; ")}
+                  . These were not automatically linked to avoid mismatched records.
+                </p>
+              </div>
+            </Card>
+          )}
+
+          {rentals.length === 0 ? (
+            <Card className="p-8 border-slate-200 bg-white">
+              <EmptyState
+                icon={<Wrench className="h-8 w-8 text-slate-400" />}
+                title="No equipment rentals found"
+                description="Equipment rented by this customer will appear here."
+              />
+            </Card>
+          ) : (
+            <>
+              <Card className="hidden md:block overflow-hidden border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-3 font-medium">Rental #</th>
+                        <th className="px-4 py-3 font-medium">
+                          Equipment &amp; Daily Rate
+                        </th>
+                        <th className="px-4 py-3 font-medium">Issue / Return</th>
+                        <th className="px-4 py-3 font-medium text-right">Days</th>
+                        <th className="px-4 py-3 font-medium text-right">
+                          Charges
+                        </th>
+                        <th className="px-4 py-3 font-medium">Invoice</th>
+                        <th className="px-4 py-3 font-medium text-right">Paid</th>
+                        <th className="px-4 py-3 font-medium text-right">
+                          Balance
+                        </th>
+                        <th className="px-4 py-3 font-medium">Status</th>
+                        <th className="px-4 py-3 font-medium text-right">
+                          Actions
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {rentals.map((r) => {
+                        const rid = r._id || r.id;
+                        const hasActiveInvoice = Boolean(
+                          r.invoiceId && r.invoiceStatus !== "CANCELLED"
+                        );
+                        const rentalAmt =
+                          r.status === "RETURNED" ? (r.totalAmount ?? 0) : 0;
+                        const paidAmt = hasActiveInvoice
+                          ? (r.invoiceTotalPaid ?? 0)
+                          : 0;
+                        const outAmt =
+                          r.status !== "RETURNED"
+                            ? 0
+                            : hasActiveInvoice
+                              ? (r.invoiceOutstanding ??
+                                Math.max(0, rentalAmt - paidAmt))
+                              : rentalAmt;
+                        return (
+                          <tr key={rid} className="hover:bg-slate-50/60">
+                            <td className="px-4 py-3 font-semibold text-slate-900 align-top whitespace-nowrap">
+                              {r.rentalNumber}
+                            </td>
+                            <td className="px-4 py-3 align-top text-xs">
+                              <div className="space-y-1">
+                                {(r.items || []).map((it, idx) => (
+                                  <div
+                                    key={`${rid}-eq-${idx}`}
+                                    className="flex justify-between gap-2"
+                                  >
+                                    <span className="font-medium text-slate-900">
+                                      {it.equipmentSnapshot.name}
+                                    </span>
+                                    <span className="text-slate-500 whitespace-nowrap">
+                                      {formatCurrency(it.dailyRate)}/d
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-xs text-slate-600 align-top whitespace-nowrap">
+                              <div>In: {formatDateIST(r.issueDate)}</div>
+                              <div>
+                                Out:{" "}
+                                {r.status === "RETURNED"
+                                  ? formatDateIST(r.returnDate)
+                                  : "—"}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right align-top">
+                              {r.status === "RETURNED"
+                                ? (r.rentalDays ?? 1)
+                                : "—"}
+                            </td>
+                            <td className="px-4 py-3 text-right font-medium align-top tabular-nums whitespace-nowrap">
+                              {r.status === "RETURNED"
+                                ? formatCurrency(rentalAmt)
+                                : "—"}
+                            </td>
+                            <td className="px-4 py-3 text-xs align-top whitespace-nowrap">
+                              {hasActiveInvoice ? (
+                                <Link
+                                  href={`/billing/${r.invoiceId}`}
+                                  className="font-semibold text-[#176B3A] hover:underline"
+                                >
+                                  {r.invoiceNumber}
+                                </Link>
+                              ) : r.status === "RETURNED" ? (
+                                <span className="text-amber-700">
+                                  Pending Bill
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right text-[#176B3A] font-medium align-top tabular-nums whitespace-nowrap">
+                              {r.status === "RETURNED"
+                                ? formatCurrency(paidAmt)
+                                : "—"}
+                            </td>
+                            <td className="px-4 py-3 text-right font-semibold align-top tabular-nums whitespace-nowrap">
+                              {r.status === "RETURNED"
+                                ? formatCurrency(outAmt)
+                                : "—"}
+                            </td>
+                            <td className="px-4 py-3 align-top">
+                              <Badge
+                                className={
+                                  r.status === "ACTIVE"
+                                    ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                    : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                }
+                              >
+                                {r.status === "ACTIVE"
+                                  ? "Out on Rent"
+                                  : "Returned"}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-3 text-right align-top">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setAgreementRental(r)}
+                                  title="View Rental Agreement"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                </Button>
+                                {hasActiveInvoice && (
+                                  <Link
+                                    href={`/billing/${r.invoiceId}`}
+                                    className="inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 px-2.5 h-8 text-xs font-semibold text-[#176B3A]"
+                                  >
+                                    Invoice
+                                  </Link>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+
+              <div className="grid grid-cols-1 gap-3 md:hidden">
+                {rentals.map((r) => {
+                  const rid = r._id || r.id;
+                  const hasActiveInvoice = Boolean(
+                    r.invoiceId && r.invoiceStatus !== "CANCELLED"
+                  );
+                  const rentalAmt =
+                    r.status === "RETURNED" ? (r.totalAmount ?? 0) : 0;
+                  const paidAmt = hasActiveInvoice
+                    ? (r.invoiceTotalPaid ?? 0)
+                    : 0;
+                  const outAmt =
+                    r.status !== "RETURNED"
+                      ? 0
+                      : hasActiveInvoice
+                        ? (r.invoiceOutstanding ??
+                          Math.max(0, rentalAmt - paidAmt))
+                        : rentalAmt;
+                  return (
+                    <Card
+                      key={rid}
+                      className="p-4 border-slate-200 bg-white space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-slate-900">
+                            {r.rentalNumber}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            Issued {formatDateIST(r.issueDate)}
+                            {r.status === "RETURNED"
+                              ? ` • Returned ${formatDateIST(r.returnDate)}`
+                              : ""}
+                          </p>
+                        </div>
+                        <Badge
+                          className={
+                            r.status === "ACTIVE"
+                              ? "bg-amber-50 text-amber-700 border border-amber-200"
+                              : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          }
+                        >
+                          {r.status === "ACTIVE" ? "Out on Rent" : "Returned"}
+                        </Badge>
+                      </div>
+
+                      <div className="space-y-1 text-xs border-t border-slate-100 pt-2">
+                        {(r.items || []).map((it, idx) => (
+                          <div key={`${rid}-m-${idx}`} className="flex justify-between">
+                            <span className="font-medium text-slate-800">
+                              {it.equipmentSnapshot.name}
+                            </span>
+                            <span className="text-slate-600">
+                              {formatCurrency(it.dailyRate)}/day
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {r.status === "RETURNED" && (
+                        <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded p-2">
+                          <div>
+                            <span className="text-slate-500 block">Charges</span>
+                            <strong>{formatCurrency(rentalAmt)}</strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Paid</span>
+                            <strong className="text-[#176B3A]">
+                              {formatCurrency(paidAmt)}
+                            </strong>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-slate-500 block">Balance</span>
+                            <strong>{formatCurrency(outAmt)}</strong>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => setAgreementRental(r)}
+                        >
+                          <FileText className="h-3.5 w-3.5 mr-1" />
+                          Agreement
+                        </Button>
+                        {hasActiveInvoice && (
+                          <Link
+                            href={`/billing/${r.invoiceId}`}
+                            className="flex-1 text-center rounded-md border border-emerald-200 bg-emerald-50 py-1.5 text-xs font-semibold text-[#176B3A]"
+                          >
+                            View Invoice
+                          </Link>
+                        )}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: PAYMENTS */}
+      {activeTab === "payments" && (
+        <div className="space-y-4">
+          {/* Prominent Total Outstanding Balance Summary */}
+          <Card className="p-4 sm:p-5 border-emerald-200 bg-emerald-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 block">
+                Total Outstanding Balance
+              </span>
+              <span
+                className={`text-2xl font-bold tabular-nums ${
+                  summary.outstandingBalance > 0
+                    ? "text-amber-700"
+                    : "text-[#176B3A]"
+                }`}
+              >
+                {formatCurrency(summary.outstandingBalance)}
+              </span>
+              <span className="text-xs text-slate-600 block mt-0.5">
+                Total Paid across all bills &amp; payments:{" "}
+                <strong>{formatCurrency(summary.totalPaid)}</strong>
+              </span>
+            </div>
+            {summary.outstandingBalance > 0 && (
+              <Button
+                type="button"
+                onClick={() => setPaymentOpen(true)}
+                className="bg-[#176B3A] hover:bg-[#12552e] text-white shrink-0 w-full sm:w-auto"
+              >
+                <CreditCard className="h-4 w-4 mr-1.5" />
+                Record Payment
+              </Button>
+            )}
+          </Card>
+
+          {/* Credit Payments & Allocations */}
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Recorded Customer Payments ({payments.length})
+            </h3>
+
+            {payments.length === 0 ? (
+              <Card className="p-6 text-center border-slate-200 bg-white text-xs text-slate-500">
+                No credit collection payment vouchers recorded yet.
+              </Card>
+            ) : (
+              <div className="space-y-2.5">
+                {payments.map((pay) => (
+                  <Card
+                    key={pay.id}
+                    className="p-4 border-slate-200 bg-white space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-sm text-slate-900">
+                            {pay.paymentNumber}
+                          </span>
+                          <Badge
+                            className={
+                              pay.status === "REVERSED"
+                                ? "bg-red-50 text-red-700 border border-red-200 text-[10px]"
+                                : "bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px]"
+                            }
+                          >
+                            {pay.status === "REVERSED" ? "Reversed" : "Recorded"}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {formatDateIST(pay.paymentDate)} • {pay.paymentMethod}
+                          {pay.transactionReference
+                            ? ` • Ref: ${pay.transactionReference}`
+                            : ""}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-base font-bold text-[#176B3A] tabular-nums block">
+                          {formatCurrency(pay.amount)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedPayment(pay as unknown as ICustomerPayment)
+                          }
+                          className="text-[11px] font-semibold text-[#176B3A] hover:underline"
+                        >
+                          View Details
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Allocation Breakdown */}
+                    <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 text-xs space-y-1">
+                      <p className="font-semibold text-slate-700">
+                        Invoice Allocations:
+                      </p>
+                      {pay.allocations.length > 0 ? (
+                        pay.allocations.map((al, i) => (
+                          <div
+                            key={`${pay.id}-al-${i}`}
+                            className="flex justify-between text-slate-700"
+                          >
+                            <Link
+                              href={`/billing/${al.saleId}`}
+                              className="font-medium text-[#176B3A] hover:underline"
+                            >
+                              {al.invoiceNumber}
+                            </Link>
+                            <span className="tabular-nums font-medium">
+                              {formatCurrency(al.allocatedAmount)}
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-slate-500">
+                          No specific invoice allocations
+                        </p>
+                      )}
+                      {pay.unallocatedAmount > 0 && (
+                        <div className="flex justify-between text-amber-700 pt-1 border-t border-slate-200">
+                          <span>Unallocated Amount</span>
+                          <span className="font-semibold tabular-nums">
+                            {formatCurrency(pay.unallocatedAmount)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Counter Payments on Invoices */}
+          {counterPayments.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Upfront Billing Counter Payments ({counterPayments.length})
+              </h3>
+              <Card className="overflow-hidden border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">Date</th>
+                        <th className="px-4 py-2.5 font-medium">
+                          Related Invoice
+                        </th>
+                        <th className="px-4 py-2.5 font-medium">Method</th>
+                        <th className="px-4 py-2.5 font-medium">Reference</th>
+                        <th className="px-4 py-2.5 font-medium text-right">
+                          Amount Paid
+                        </th>
+                        <th className="px-4 py-2.5 font-medium text-right">
+                          Remaining Balance
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {counterPayments.map((cp) => (
+                        <tr key={cp.id}>
+                          <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">
+                            {formatDateIST(cp.paymentDate)}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <Link
+                              href={`/billing/${cp.saleId}`}
+                              className="font-semibold text-[#176B3A] hover:underline"
+                            >
+                              {cp.invoiceNumber}
+                            </Link>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700">
+                            {cp.paymentMethod}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-500">
+                            {cp.transactionReference || "—"}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-semibold text-[#176B3A] tabular-nums">
+                            {formatCurrency(cp.amount)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-medium text-slate-800 tabular-nums">
+                            {formatCurrency(cp.remainingBalance)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
             </div>
           )}
         </div>
       )}
 
-      {/* DIALOGS */}
-      {/* 1. Edit Customer Form */}
+      {/* TAB 4B: ADVANCE HISTORY */}
+      {activeTab === "advance" && (
+        <div className="space-y-4">
+          <Card className="p-4 sm:p-5 border-emerald-200 bg-emerald-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-600 block">
+                Available Advance
+              </span>
+              <span className="text-2xl font-bold text-[#176B3A] tabular-nums">
+                {formatCurrency(summary.availableAdvance ?? 0)}
+              </span>
+              <span className="text-xs text-slate-600 block mt-0.5">
+                Automatically adjusted against future product and rental bills.
+                Separate from Outstanding Balance (
+                <strong>{formatCurrency(summary.outstandingBalance)}</strong>).
+              </span>
+            </div>
+            <Button
+              type="button"
+              onClick={() => setAdvanceOpen(true)}
+              className="bg-[#176B3A] hover:bg-[#12552e] text-white shrink-0 w-full sm:w-auto"
+            >
+              <Wallet className="h-4 w-4 mr-1.5" />
+              Receive Advance
+            </Button>
+          </Card>
+
+          {advanceDeposits.length === 0 ? (
+            <Card className="p-8 border-slate-200 bg-white">
+              <EmptyState
+                icon={<Wallet className="h-8 w-8 text-slate-400" />}
+                title="No advance deposits recorded"
+                description="Use Receive Advance to record a customer deposit before invoicing."
+                action={
+                  <Button
+                    type="button"
+                    onClick={() => setAdvanceOpen(true)}
+                    className="bg-[#176B3A] hover:bg-[#12552e] text-white"
+                  >
+                    <Wallet className="h-4 w-4 mr-1.5" />
+                    Receive Advance
+                  </Button>
+                }
+              />
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {advanceDeposits.map((adv) => (
+                <Card
+                  key={adv.id}
+                  className="p-4 border-slate-200 bg-white space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900">
+                          {adv.paymentNumber}
+                        </span>
+                        <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px]">
+                          {adv.remainingAdvanceAmount > 0
+                            ? "Available"
+                            : "Fully Used"}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {formatDateIST(adv.paymentDate)} • {adv.paymentMethod}
+                        {adv.transactionReference
+                          ? ` • Ref: ${adv.transactionReference}`
+                          : ""}
+                      </p>
+                    </div>
+                    <div className="text-right text-xs">
+                      <span className="text-base font-bold text-[#176B3A] tabular-nums block">
+                        {formatCurrency(adv.amount)}
+                      </span>
+                      <span className="text-slate-600">
+                        {(adv.settledOutstandingAmount || 0) > 0 && (
+                          <>
+                            Settled Due:{" "}
+                            <strong>
+                              {formatCurrency(adv.settledOutstandingAmount || 0)}
+                            </strong>{" "}
+                            •{" "}
+                          </>
+                        )}
+                        Used: <strong>{formatCurrency(adv.amountUsed)}</strong>{" "}
+                        • Remaining:{" "}
+                        <strong className="text-[#176B3A]">
+                          {formatCurrency(adv.remainingAdvanceAmount)}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {adv.allocations && adv.allocations.length > 0 && (
+                    <div className="rounded-md bg-amber-50/70 border border-amber-200 p-2.5 text-xs space-y-1">
+                      <p className="font-semibold text-amber-900">
+                        Settled Existing Outstanding Invoices:
+                      </p>
+                      {adv.allocations.map((al, idx) => (
+                        <div
+                          key={`${adv.id}-al-${idx}`}
+                          className="flex items-center justify-between text-amber-950"
+                        >
+                          <Link
+                            href={`/billing/${al.saleId}`}
+                            className="font-medium text-[#176B3A] hover:underline"
+                          >
+                            {al.invoiceNumber}
+                          </Link>
+                          <span className="font-semibold tabular-nums">
+                            {formatCurrency(al.allocatedAmount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {adv.advanceUsage.length > 0 && (
+                    <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 text-xs space-y-1">
+                      <p className="font-semibold text-slate-700">
+                        Applied to Invoices:
+                      </p>
+                      {adv.advanceUsage.map((u, idx) => (
+                        <div
+                          key={`${adv.id}-u-${idx}`}
+                          className="flex items-center justify-between text-slate-700"
+                        >
+                          <div>
+                            <Link
+                              href={`/billing/${u.saleId}`}
+                              className="font-medium text-[#176B3A] hover:underline"
+                            >
+                              {u.invoiceNumber}
+                            </Link>
+                            <span className="text-slate-500 ml-2">
+                              ({formatDateIST(u.usedAt || u.invoiceDate)})
+                            </span>
+                          </div>
+                          <span className="font-semibold tabular-nums">
+                            {formatCurrency(u.amountUsed)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {adv.notes && (
+                    <p className="text-xs text-slate-600">{adv.notes}</p>
+                  )}
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: COMPLETE ACTIVITY TIMELINE */}
+      {activeTab === "activity" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: "ALL", label: "All" },
+                { key: "PURCHASE", label: "Purchases" },
+                { key: "RENTAL", label: "Rentals" },
+                { key: "PAYMENT", label: "Payments" },
+              ] as const
+            ).map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => setActivityFilter(chip.key)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                  activityFilter === chip.key
+                    ? "bg-[#176B3A] text-white"
+                    : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
+          {filteredTimeline.length === 0 ? (
+            <Card className="p-8 border-slate-200 bg-white">
+              <EmptyState
+                icon={<Clock className="h-8 w-8 text-slate-400" />}
+                title="No activity found"
+                description="No matching activity events for the selected filter."
+              />
+            </Card>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredTimeline.map((act) => {
+                const matchedRental = act.rentalId
+                  ? rentals.find((r) => (r._id || r.id) === act.rentalId)
+                  : undefined;
+
+                return (
+                  <Card
+                    key={act.id}
+                    className="p-3.5 sm:p-4 border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          className={
+                            act.category === "PURCHASE"
+                              ? "bg-blue-50 text-blue-700 border border-blue-200 text-[10px]"
+                              : act.category === "RENTAL"
+                                ? "bg-amber-50 text-amber-700 border border-amber-200 text-[10px]"
+                                : "bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px]"
+                          }
+                        >
+                          {act.type.replace("_", " ")}
+                        </Badge>
+                        <span className="text-xs text-slate-500">
+                          {formatDateIST(act.timestamp)}{" "}
+                          {formatTimeIST(act.timestamp)}
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900">
+                        {act.title}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        {act.description}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                      {act.amount !== undefined && (
+                        <span className="text-sm font-bold text-slate-900 tabular-nums">
+                          {formatCurrency(act.amount)}
+                        </span>
+                      )}
+                      {act.linkHref ? (
+                        <Link
+                          href={act.linkHref}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 h-8 text-xs font-semibold text-[#176B3A] hover:bg-emerald-50"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Open
+                        </Link>
+                      ) : matchedRental ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setAgreementRental(matchedRental)}
+                          className="h-8 text-xs"
+                        >
+                          <FileText className="h-3.5 w-3.5 mr-1" />
+                          Agreement
+                        </Button>
+                      ) : null}
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dialogs */}
       <CustomerFormDialog
-        open={isEditCustomerOpen}
-        onOpenChange={setIsEditCustomerOpen}
+        open={editOpen}
+        onOpenChange={setEditOpen}
         customer={customer}
-        onSuccess={(updated) => {
-          setCustomer(updated);
-          setRefreshKey((k) => k + 1);
-        }}
+        onSuccess={() => loadProfile()}
       />
 
-      {/* 2. Record Customer Repayment Dialog */}
       <RecordRepaymentDialog
-        open={isRecordRepaymentOpen}
-        onOpenChange={setIsRecordRepaymentOpen}
-        customerId={customer._id || id}
+        open={paymentOpen}
+        onOpenChange={setPaymentOpen}
+        customerId={customer._id || customer.id || id}
         customerName={customer.name}
         customerPhone={customer.phone}
-        currentOutstanding={customer.outstandingCredit || 0}
-        onSuccess={() => {
-          setRefreshKey((k) => k + 1);
-        }}
+        currentOutstanding={summary.outstandingBalance}
+        onSuccess={() => loadProfile()}
       />
 
-      {/* 3. Payment Details Dialog */}
-      <PaymentDetailsDialog
-        open={isPaymentDetailsOpen}
-        onOpenChange={setIsPaymentDetailsOpen}
-        payment={selectedPaymentForDetails}
-        onReverseClick={(p) => {
-          setPaymentForReversal(p);
-          setIsReversalOpen(true);
-        }}
+      <ReceiveAdvanceDialog
+        open={advanceOpen}
+        onOpenChange={setAdvanceOpen}
+        customerId={customer._id || customer.id || id}
+        customerName={customer.name}
+        customerPhone={customer.phone}
+        currentAdvance={summary.availableAdvance ?? 0}
+        currentOutstanding={summary.outstandingBalance}
+        onSuccess={() => loadProfile()}
       />
 
-      {/* 4. Payment Reversal Dialog */}
-      <ReversalDialog
-        open={isReversalOpen}
-        onOpenChange={setIsReversalOpen}
-        payment={paymentForReversal}
-        onSuccess={() => {
-          setRefreshKey((k) => k + 1);
-        }}
+      {selectedPayment && (
+        <PaymentDetailsDialog
+          open={Boolean(selectedPayment)}
+          onOpenChange={(open) => {
+            if (!open) setSelectedPayment(null);
+          }}
+          payment={selectedPayment}
+        />
+      )}
+
+      <RentalAgreementDialog
+        rental={agreementRental}
+        shop={shop}
+        onClose={() => setAgreementRental(null)}
       />
     </div>
   );
 }
-
-export default function CustomerProfilePage() {
-  return (
-    <React.Suspense
-      fallback={
-        <div className="py-20 text-center text-slate-500">
-          <RefreshCw className="w-8 h-8 animate-spin mx-auto mb-3 text-emerald-600" />
-          <p className="text-sm">Loading customer Khata profile...</p>
-        </div>
-      }
-    >
-      <CustomerProfileContent />
-    </React.Suspense>
-  );
-}
-

@@ -1,4 +1,6 @@
+import mongoose from "mongoose";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getCurrentUser, hasPermission } from "@/lib/auth";
 import { errorResponse, successResponse } from "@/lib/api-response";
 import { HTTP_STATUS } from "@/constants/http-status";
@@ -26,6 +28,9 @@ export async function GET(
   }
 
   const { id } = await params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return errorResponse("Invalid purchase order ID", HTTP_STATUS.BAD_REQUEST);
+  }
 
   try {
     const purchase = await getPurchaseById(id);
@@ -51,6 +56,9 @@ export async function PATCH(
   }
 
   const { id } = await params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return errorResponse("Invalid purchase order ID", HTTP_STATUS.BAD_REQUEST);
+  }
   const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
 
   let body: any;
@@ -62,8 +70,17 @@ export async function PATCH(
 
   // Handle explicit cancellation action
   if (body?.action === "cancel") {
+    const cancelParsed = z
+      .object({
+        action: z.literal("cancel"),
+        reason: z.string().trim().min(3, "Cancellation reason must be at least 3 characters").max(500),
+      })
+      .safeParse({ action: body.action, reason: body.reason ?? "Cancelled by user" });
+    if (!cancelParsed.success) {
+      return errorResponse(cancelParsed.error.issues.map((i) => i.message).join(", "), HTTP_STATUS.BAD_REQUEST);
+    }
     try {
-      const cancelled = await cancelPurchase(id, body.reason || "Cancelled by user", {
+      const cancelled = await cancelPurchase(id, cancelParsed.data.reason, {
         id: currentUser.id,
         name: currentUser.name,
         ip: ipAddress,

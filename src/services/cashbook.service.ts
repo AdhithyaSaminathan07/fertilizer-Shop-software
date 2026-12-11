@@ -5,6 +5,8 @@ import { Sale } from "@/models/sale";
 import { CustomerPayment } from "@/models/customer-payment";
 import { SupplierPayment } from "@/models/supplier-payment";
 import { Purchase } from "@/models/purchase";
+import { SalesReturn } from "@/models/sales-return";
+import { PurchaseReturn } from "@/models/purchase-return";
 import { Expense } from "@/models/expense";
 import { Settings } from "@/models/settings";
 import { AuditLog } from "@/models/audit-log";
@@ -217,47 +219,67 @@ async function loadAllAuthoritativeTransactions(): Promise<{
   const openingConfig = await getOpeningBalanceConfig();
   const effectiveDate = new Date(openingConfig.effectiveDate);
 
-  const [sales, customerPayments, expenses, supplierPayments, purchases] = await Promise.all([
-    // 1. Sales (exclude cancelled)
-    Sale.find({
-      status: "COMPLETED",
-      invoiceDate: { $gte: effectiveDate },
-    })
-      .select("invoiceNumber invoiceDate customerSnapshot isWalkIn payment notes createdBy")
-      .lean(),
+  const [sales, customerPayments, expenses, supplierPayments, purchases, settledSalesReturns, settledPurchaseReturns] =
+    await Promise.all([
+      // 1. Sales (exclude cancelled)
+      Sale.find({
+        status: "COMPLETED",
+        invoiceDate: { $gte: effectiveDate },
+      })
+        .select("invoiceNumber invoiceDate customerSnapshot isWalkIn payment notes createdBy")
+        .lean(),
 
-    // 2. Customer Repayments (exclude reversed)
-    CustomerPayment.find({
-      status: "RECORDED",
-      paymentDate: { $gte: effectiveDate },
-    })
-      .select("paymentNumber paymentDate customerSnapshot amount paymentMethod transactionReference notes createdByName")
-      .lean(),
+      // 2. Customer Repayments & Advance Deposits (exclude reversed)
+      CustomerPayment.find({
+        status: "RECORDED",
+        paymentDate: { $gte: effectiveDate },
+      })
+        .select("paymentNumber paymentType paymentDate customerSnapshot amount paymentMethod transactionReference notes createdByName")
+        .lean(),
 
-    // 3. Daily Expenses (exclude reversed)
-    Expense.find({
-      status: "RECORDED",
-      expenseDate: { $gte: effectiveDate },
-    })
-      .select("expenseNumber expenseDate categoryName description amount paymentMethod paymentReference paidTo notes createdByName")
-      .lean(),
+      // 3. Daily Expenses (exclude reversed)
+      Expense.find({
+        status: "RECORDED",
+        expenseDate: { $gte: effectiveDate },
+      })
+        .select("expenseNumber expenseDate categoryName description amount paymentMethod paymentReference paidTo notes createdByName")
+        .lean(),
 
-    // 4. Supplier Payments (exclude reversed)
-    SupplierPayment.find({
-      status: "RECORDED",
-      paymentDate: { $gte: effectiveDate },
-    })
-      .select("paymentNumber paymentDate supplierSnapshot amount paymentMethod paymentReference notes createdByName")
-      .lean(),
+      // 4. Supplier Payments (exclude reversed)
+      SupplierPayment.find({
+        status: "RECORDED",
+        paymentDate: { $gte: effectiveDate },
+      })
+        .select("paymentNumber paymentDate supplierSnapshot amount paymentMethod paymentReference notes createdByName")
+        .lean(),
 
-    // 5. Purchases with upfront cash payments
-    Purchase.find({
-      amountPaid: { $gt: 0 },
-      purchaseDate: { $gte: effectiveDate },
-    })
-      .select("purchaseNumber purchaseDate supplierSnapshot amountPaid paymentMethod paymentReference advanceAdjustments notes")
-      .lean(),
-  ]);
+      // 5. Received/Partially Received Purchases with upfront cash payments
+      Purchase.find({
+        status: { $in: ["RECEIVED", "PARTIALLY_RECEIVED"] },
+        amountPaid: { $gt: 0 },
+        purchaseDate: { $gte: effectiveDate },
+      })
+        .select("purchaseNumber purchaseDate supplierSnapshot grandTotal amountPaid paymentMethod paymentReference advanceAdjustments notes")
+        .lean(),
+
+      // 6. Settled Sales Return Cash/Bank Refunds (only actual recorded payouts)
+      SalesReturn.find({
+        status: "APPROVED",
+        refundSettledAmount: { $gt: 0 },
+        refundSettledAt: { $gte: effectiveDate },
+      })
+        .select("returnNumber refundSettledAt refundSettledAmount refundSettlementMethod refundSettlementReference settlementHistory customerSnapshot approvedByName remarks")
+        .lean(),
+
+      // 7. Settled Purchase Return Supplier Refunds (only actual recorded receipts)
+      PurchaseReturn.find({
+        status: "APPROVED",
+        refundReceivedAmount: { $gt: 0 },
+        refundReceivedAt: { $gte: effectiveDate },
+      })
+        .select("returnNumber refundReceivedAt refundReceivedAmount refundSettlementMethod refundSettlementReference settlementHistory supplierSnapshot approvedByName remarks")
+        .lean(),
+    ]);
 
   const rawTxns: IRawTransaction[] = [];
 
@@ -306,7 +328,10 @@ async function loadAllAuthoritativeTransactions(): Promise<{
       id: `cust-pay-${cp._id}`,
       date: new Date(cp.paymentDate),
       reference: cp.paymentNumber,
-      description: `Khata Repayment #${cp.paymentNumber} - ${custName}${cp.transactionReference ? ` (Ref: ${cp.transactionReference})` : ""}`,
+      description:
+        cp.paymentType === "ADVANCE_DEPOSIT"
+          ? `Customer Advance Deposit #${cp.paymentNumber} - ${custName}${cp.transactionReference ? ` (Ref: ${cp.transactionReference})` : ""}`
+          : `Customer Payment #${cp.paymentNumber} - ${custName}${cp.transactionReference ? ` (Ref: ${cp.transactionReference})` : ""}`,
       type: "CUSTOMER_REPAYMENT",
       module: "CUSTOMER_KHATA",
       sourceId: cp._id.toString(),
@@ -357,13 +382,17 @@ async function loadAllAuthoritativeTransactions(): Promise<{
     });
   }
 
-  // Transform Purchase Upfront Payments (Money Out, excluding absorbed advances to prevent double-counting)
+  // Transform Purchase Upfront Payments (Money Out, excluding absorbed advances AND excess upfront SupplierPayments)
   for (const p of purchases as any[]) {
     const absorbedAdvances = (p.advanceAdjustments || []).reduce(
       (sum: number, adj: any) => sum + (adj.amount || 0),
       0
     );
-    const actualDirectCashPaid = round2(p.amountPaid - absorbedAdvances);
+    const cappedPaidOnBill =
+      typeof p.grandTotal === "number" && p.grandTotal > 0
+        ? Math.min(p.amountPaid || 0, p.grandTotal)
+        : p.amountPaid || 0;
+    const actualDirectCashPaid = round2(Math.max(0, cappedPaidOnBill - absorbedAdvances));
     if (actualDirectCashPaid > 0) {
       const suppName = p.supplierSnapshot?.name || "Supplier";
       const method = normalizeMethod(p.paymentMethod);
@@ -380,6 +409,92 @@ async function loadAllAuthoritativeTransactions(): Promise<{
         outflow: actualDirectCashPaid,
         recordedByName: "Purchase Staff",
         notes: p.notes,
+      });
+    }
+  }
+
+  // Transform Settled Sales Return Refunds (Money Out)
+  for (const sr of settledSalesReturns as any[]) {
+    const history = Array.isArray(sr.settlementHistory) ? sr.settlementHistory : [];
+    if (history.length > 0) {
+      for (let idx = 0; idx < history.length; idx++) {
+        const entry = history[idx];
+        const entryDate = new Date(entry.date || sr.refundSettledAt);
+        if (entryDate < effectiveDate) continue;
+        const method = normalizeMethod(entry.method || sr.refundSettlementMethod);
+        rawTxns.push({
+          id: `sr-refund-${sr._id}-${entry._id || idx}`,
+          date: entryDate,
+          reference: sr.returnNumber,
+          description: `Sales Return Refund #${sr.returnNumber} - ${sr.customerSnapshot?.name || "Customer"}${entry.reference ? ` (Ref: ${entry.reference})` : ""}`,
+          type: "EXPENSE" as CashbookTransactionType,
+          module: "CUSTOMERS" as CashbookModule,
+          sourceId: sr._id.toString(),
+          paymentMethod: method,
+          inflow: 0,
+          outflow: round2(entry.amount || 0),
+          recordedByName: entry.recordedByName || sr.approvedByName || "Staff",
+          notes: entry.notes || sr.remarks,
+        });
+      }
+    } else {
+      const method = normalizeMethod(sr.refundSettlementMethod);
+      rawTxns.push({
+        id: `sr-refund-${sr._id}`,
+        date: new Date(sr.refundSettledAt),
+        reference: sr.returnNumber,
+        description: `Sales Return Refund #${sr.returnNumber} - ${sr.customerSnapshot?.name || "Customer"}${sr.refundSettlementReference ? ` (Ref: ${sr.refundSettlementReference})` : ""}`,
+        type: "EXPENSE" as CashbookTransactionType,
+        module: "CUSTOMERS" as CashbookModule,
+        sourceId: sr._id.toString(),
+        paymentMethod: method,
+        inflow: 0,
+        outflow: round2(sr.refundSettledAmount || 0),
+        recordedByName: sr.approvedByName || "Staff",
+        notes: sr.remarks,
+      });
+    }
+  }
+
+  // Transform Settled Purchase Return Supplier Refunds (Money In)
+  for (const pr of settledPurchaseReturns as any[]) {
+    const history = Array.isArray(pr.settlementHistory) ? pr.settlementHistory : [];
+    if (history.length > 0) {
+      for (let idx = 0; idx < history.length; idx++) {
+        const entry = history[idx];
+        const entryDate = new Date(entry.date || pr.refundReceivedAt);
+        if (entryDate < effectiveDate) continue;
+        const method = normalizeMethod(entry.method || pr.refundSettlementMethod);
+        rawTxns.push({
+          id: `pr-refund-${pr._id}-${entry._id || idx}`,
+          date: entryDate,
+          reference: pr.returnNumber,
+          description: `Purchase Return Refund #${pr.returnNumber} - ${pr.supplierSnapshot?.name || "Supplier"}${entry.reference ? ` (Ref: ${entry.reference})` : ""}`,
+          type: "SUPPLIER_PAYMENT" as CashbookTransactionType,
+          module: "SUPPLIERS" as CashbookModule,
+          sourceId: pr._id.toString(),
+          paymentMethod: method,
+          inflow: round2(entry.amount || 0),
+          outflow: 0,
+          recordedByName: entry.recordedByName || pr.approvedByName || "Staff",
+          notes: entry.notes || pr.remarks,
+        });
+      }
+    } else {
+      const method = normalizeMethod(pr.refundSettlementMethod);
+      rawTxns.push({
+        id: `pr-refund-${pr._id}`,
+        date: new Date(pr.refundReceivedAt),
+        reference: pr.returnNumber,
+        description: `Purchase Return Refund #${pr.returnNumber} - ${pr.supplierSnapshot?.name || "Supplier"}${pr.refundSettlementReference ? ` (Ref: ${pr.refundSettlementReference})` : ""}`,
+        type: "SUPPLIER_PAYMENT" as CashbookTransactionType,
+        module: "SUPPLIERS" as CashbookModule,
+        sourceId: pr._id.toString(),
+        paymentMethod: method,
+        inflow: round2(pr.refundReceivedAmount || 0),
+        outflow: 0,
+        recordedByName: pr.approvedByName || "Staff",
+        notes: pr.remarks,
       });
     }
   }
@@ -402,34 +517,36 @@ async function loadAllAuthoritativeTransactions(): Promise<{
 /**
  * Filtered, paginated cashbook ledger with mathematical running balances.
  */
-export async function getCashbookLedger(filter: {
-  startDate?: string;
-  endDate?: string;
-  paymentMethod?: string;
-  module?: string;
-  search?: string;
-  page?: number;
-  limit?: number;
-}): Promise<{
-  entries: ICashbookEntry[];
+function parseCashbookStartBound(value?: string): Date | null {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return new Date(`${value.trim()}T00:00:00.000+05:30`);
+  }
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function parseCashbookEndBound(value?: string): Date | null {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return new Date(`${value.trim()}T23:59:59.999+05:30`);
+  }
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function computeCashbookSummaryFromTransactions(
+  transactions: IRawTransaction[],
+  openingBase: { cash: number; upi: number; bank: number; cheque: number },
+  startDate?: string,
+  endDate?: string
+): {
   summary: ICashbookSummary;
-  total: number;
-  page: number;
-  limit: number;
-  totalPages: number;
-}> {
-  const { transactions, openingBase } = await loadAllAuthoritativeTransactions();
+  entriesWithRunningBalance: ICashbookEntry[];
+} {
+  const startBound = parseCashbookStartBound(startDate);
+  const endBound = parseCashbookEndBound(endDate);
 
-  const startBound = filter.startDate ? new Date(filter.startDate) : null;
-  const endBound = filter.endDate
-    ? (() => {
-        const d = new Date(filter.endDate);
-        d.setHours(23, 59, 59, 999);
-        return d;
-      })()
-    : null;
-
-  // 1. Calculate opening balances at the start of the filter window
   const openingBalances: ICashbookBalances = {
     cash: openingBase.cash,
     upi: openingBase.upi,
@@ -449,7 +566,6 @@ export async function getCashbookLedger(filter: {
     const isAfterEnd = endBound && txn.date > endBound;
 
     if (isBeforeStart) {
-      // Accumulate prior transactions into opening balance of the requested window
       if (txn.paymentMethod === "CASH") openingBalances.cash = round2(openingBalances.cash + txn.inflow - txn.outflow);
       else if (txn.paymentMethod === "UPI") openingBalances.upi = round2(openingBalances.upi + txn.inflow - txn.outflow);
       else if (txn.paymentMethod === "BANK_TRANSFER") openingBalances.bank = round2(openingBalances.bank + txn.inflow - txn.outflow);
@@ -463,7 +579,6 @@ export async function getCashbookLedger(filter: {
       continue;
     }
 
-    // Accumulate period totals
     if (txn.paymentMethod === "CASH") {
       periodInflows.cash = round2(periodInflows.cash + txn.inflow);
       periodOutflows.cash = round2(periodOutflows.cash + txn.outflow);
@@ -483,43 +598,21 @@ export async function getCashbookLedger(filter: {
 
     currentRunningTotal = round2(currentRunningTotal + txn.inflow - txn.outflow);
 
-    // Apply filters for listing view
-    let matchesMethod = true;
-    if (filter.paymentMethod && filter.paymentMethod !== "ALL") {
-      matchesMethod = txn.paymentMethod === filter.paymentMethod;
-    }
-
-    let matchesModule = true;
-    if (filter.module && filter.module !== "ALL") {
-      matchesModule = txn.module === filter.module;
-    }
-
-    let matchesSearch = true;
-    if (filter.search && filter.search.trim()) {
-      const s = filter.search.trim().toLowerCase();
-      matchesSearch =
-        txn.reference.toLowerCase().includes(s) ||
-        txn.description.toLowerCase().includes(s) ||
-        txn.paymentMethod.toLowerCase().includes(s);
-    }
-
-    if (matchesMethod && matchesModule && matchesSearch) {
-      entriesWithRunningBalance.push({
-        id: txn.id,
-        date: txn.date.toISOString(),
-        reference: txn.reference,
-        description: txn.description,
-        type: txn.type,
-        module: txn.module,
-        sourceId: txn.sourceId,
-        paymentMethod: txn.paymentMethod,
-        inflow: txn.inflow,
-        outflow: txn.outflow,
-        runningBalance: currentRunningTotal,
-        recordedByName: txn.recordedByName,
-        notes: txn.notes,
-      });
-    }
+    entriesWithRunningBalance.push({
+      id: txn.id,
+      date: txn.date.toISOString(),
+      reference: txn.reference,
+      description: txn.description,
+      type: txn.type,
+      module: txn.module,
+      sourceId: txn.sourceId,
+      paymentMethod: txn.paymentMethod,
+      inflow: txn.inflow,
+      outflow: txn.outflow,
+      runningBalance: currentRunningTotal,
+      recordedByName: txn.recordedByName,
+      notes: txn.notes,
+    });
   }
 
   const closingBalances: ICashbookBalances = {
@@ -530,16 +623,97 @@ export async function getCashbookLedger(filter: {
     total: round2(openingBalances.total + periodInflows.total - periodOutflows.total),
   };
 
-  const summary: ICashbookSummary = {
-    openingBalances,
-    periodInflows,
-    periodOutflows,
-    closingBalances,
-    totalTransactionsCount: entriesWithRunningBalance.length,
+  return {
+    summary: {
+      openingBalances,
+      periodInflows,
+      periodOutflows,
+      closingBalances,
+      totalTransactionsCount: entriesWithRunningBalance.length,
+    },
+    entriesWithRunningBalance,
   };
+}
+
+export async function getCashbookDashboardSnapshot(params: {
+  todayStart: string;
+  todayEnd: string;
+  periodStart: string;
+  periodEnd: string;
+  recentLimit?: number;
+}) {
+  const { transactions, openingBase } = await loadAllAuthoritativeTransactions();
+  const todayResult = computeCashbookSummaryFromTransactions(
+    transactions,
+    openingBase,
+    params.todayStart,
+    params.todayEnd
+  );
+  const periodResult = computeCashbookSummaryFromTransactions(
+    transactions,
+    openingBase,
+    params.periodStart,
+    params.periodEnd
+  );
+  const fullResult = computeCashbookSummaryFromTransactions(transactions, openingBase);
+  const recentEntries = [...fullResult.entriesWithRunningBalance]
+    .reverse()
+    .slice(0, params.recentLimit ?? 5);
+
+  return {
+    todaySummary: todayResult.summary,
+    periodSummary: periodResult.summary,
+    fullSummary: fullResult.summary,
+    recentEntries,
+  };
+}
+
+export async function getCashbookLedger(filter: {
+  startDate?: string;
+  endDate?: string;
+  paymentMethod?: string;
+  module?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{
+  entries: ICashbookEntry[];
+  summary: ICashbookSummary;
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}> {
+  const { transactions, openingBase } = await loadAllAuthoritativeTransactions();
+  const { summary, entriesWithRunningBalance } = computeCashbookSummaryFromTransactions(
+    transactions,
+    openingBase,
+    filter.startDate,
+    filter.endDate
+  );
+
+  const filteredEntries = entriesWithRunningBalance.filter((entry) => {
+    if (filter.paymentMethod && filter.paymentMethod !== "ALL") {
+      if (entry.paymentMethod !== filter.paymentMethod) return false;
+    }
+    if (filter.module && filter.module !== "ALL") {
+      if (entry.module !== filter.module) return false;
+    }
+    if (filter.search && filter.search.trim()) {
+      const s = filter.search.trim().toLowerCase();
+      if (
+        !entry.reference.toLowerCase().includes(s) &&
+        !entry.description.toLowerCase().includes(s) &&
+        !entry.paymentMethod.toLowerCase().includes(s)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
 
   // Default display is reverse chronological for ledger readability (latest on top)
-  const sortedEntries = [...entriesWithRunningBalance].reverse();
+  const sortedEntries = [...filteredEntries].reverse();
 
   const page = filter.page && filter.page > 0 ? filter.page : 1;
   const limit = filter.limit && filter.limit > 0 ? filter.limit : 50;

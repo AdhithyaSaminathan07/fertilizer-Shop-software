@@ -40,6 +40,8 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { RecordPaymentDialog } from "@/components/supplier-payments";
+import { NewPurchaseModal } from "@/components/purchases/new-purchase-modal";
+import { useToast } from "@/components/ui/toast";
 import type { IPurchase, PurchaseStatus, PurchasePaymentStatus } from "@/types/purchase";
 
 interface PageProps {
@@ -52,16 +54,22 @@ function round2(val: number): number {
 
 export default function PurchaseDetailPage({ params }: PageProps) {
   const router = useRouter();
+  const toast = useToast();
   const { id } = use(params);
 
   const [purchase, setPurchase] = useState<IPurchase | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [isEditOpen, setIsEditOpen] = useState(false);
 
   // Inward Dialog state
   const [isInwardOpen, setIsInwardOpen] = useState(false);
   const [inwardNotes, setInwardNotes] = useState("");
+  const [warehouseLocations, setWarehouseLocations] = useState<
+    { id: string; _id?: string; name: string; code: string; type: string; isDefaultWarehouse?: boolean }[]
+  >([]);
+  const [defaultDestinationId, setDefaultDestinationId] = useState("");
   const [inwardItems, setInwardItems] = useState<
     {
       itemId?: string;
@@ -72,6 +80,7 @@ export default function PurchaseDetailPage({ params }: PageProps) {
       alreadyReceivedQty: number;
       remainingQty: number;
       receivedQty: number;
+      destinationLocationId?: string;
       batches: {
         batchNumber: string;
         manufacturingDate?: string;
@@ -82,6 +91,7 @@ export default function PurchaseDetailPage({ params }: PageProps) {
   >([]);
   const [inwarding, setInwarding] = useState(false);
   const [inwardError, setInwardError] = useState("");
+  const [inwardIdempotencyKey, setInwardIdempotencyKey] = useState("");
 
   // Cancellation dialog state
   const [isCancelOpen, setIsCancelOpen] = useState(false);
@@ -125,6 +135,49 @@ export default function PurchaseDetailPage({ params }: PageProps) {
     };
   }, [id, refreshKey]);
 
+  // Fetch active warehouse/retail locations for GRN destination selection
+  useEffect(() => {
+    let ignore = false;
+    async function loadLocations() {
+      try {
+        const res = await fetch("/api/warehouse/locations?status=ACTIVE");
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!ignore && json.success && Array.isArray(json.data?.locations)) {
+          const locs = json.data.locations as {
+            id?: string;
+            _id?: string;
+            name: string;
+            code: string;
+            type: string;
+            isDefaultWarehouse?: boolean;
+          }[];
+          const normalized = locs.map((l) => ({
+            id: String(l.id || l._id || ""),
+            name: l.name,
+            code: l.code,
+            type: l.type,
+            isDefaultWarehouse: l.isDefaultWarehouse,
+          }));
+          setWarehouseLocations(normalized);
+          const preferred =
+            normalized.find((l) => l.type === "WAREHOUSE" && l.isDefaultWarehouse) ||
+            normalized.find((l) => l.type === "WAREHOUSE") ||
+            normalized[0];
+          if (preferred?.id) {
+            setDefaultDestinationId((prev) => prev || preferred.id);
+          }
+        }
+      } catch {
+        // Non-blocking: locations may not be initialized yet
+      }
+    }
+    loadLocations();
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
   function getReceiptStatusBadge(status: PurchaseStatus) {
     switch (status) {
       case "DRAFT":
@@ -160,11 +213,30 @@ export default function PurchaseDetailPage({ params }: PageProps) {
     if (!purchase) return;
     setInwardError("");
     setInwardNotes("");
+    const newKey =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `inward-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    setInwardIdempotencyKey(newKey);
+
+    const purchasePrefId =
+      purchase.preferredDestinationLocationId &&
+      warehouseLocations.some((l) => l.id === String(purchase.preferredDestinationLocationId))
+        ? String(purchase.preferredDestinationLocationId)
+        : defaultDestinationId || undefined;
+    if (purchasePrefId && !defaultDestinationId) {
+      setDefaultDestinationId(purchasePrefId);
+    }
 
     const initial = purchase.items.map((it) => {
       const remaining = Math.max(0, round2(it.orderedQty - (it.receivedQty || 0)));
       const idKey = it.id || (it as any)._id || "";
       const batchSuffix = String(it.productId || idKey || "001").slice(-3);
+      const itemPrefId =
+        it.preferredDestinationLocationId &&
+        warehouseLocations.some((l) => l.id === String(it.preferredDestinationLocationId))
+          ? String(it.preferredDestinationLocationId)
+          : purchasePrefId;
       return {
         itemId: idKey,
         productId: it.productId,
@@ -174,6 +246,7 @@ export default function PurchaseDetailPage({ params }: PageProps) {
         alreadyReceivedQty: it.receivedQty || 0,
         remainingQty: remaining,
         receivedQty: remaining, // default to receiving the rest
+        destinationLocationId: itemPrefId,
         batches: [
           {
             batchNumber: `BAT-${purchase.purchaseNumber.replace(/[^0-9]/g, "")}-${batchSuffix}`,
@@ -198,8 +271,29 @@ export default function PurchaseDetailPage({ params }: PageProps) {
       return;
     }
 
-    // Validate batch sums
+    // Validate combined split quantities per purchase line item & batch sums
+    const receivedByLine = new Map<string, number>();
     for (const it of activeInwardItems) {
+      if (!it.productId) {
+        setInwardError(
+          `Purchase-only item '${it.productName}' has no catalogue product and cannot be inwarded into Warehouse or Retail stock.`
+        );
+        return;
+      }
+      if (warehouseLocations.length > 0 && !(it.destinationLocationId || defaultDestinationId)) {
+        setInwardError(
+          `Please select an active destination (Retail Inventory or Warehouse) for '${it.productName}'.`
+        );
+        return;
+      }
+      const key = it.itemId || it.productId || it.productName;
+      receivedByLine.set(key, round2((receivedByLine.get(key) || 0) + it.receivedQty));
+      if (receivedByLine.get(key)! > it.remainingQty) {
+        setInwardError(
+          `Combined received quantity (${receivedByLine.get(key)}) cannot exceed remaining ordered quantity (${it.remainingQty}) for '${it.productName}'.`
+        );
+        return;
+      }
       if (it.receivedQty > it.remainingQty) {
         setInwardError(
           `Received quantity (${it.receivedQty}) cannot exceed remaining ordered quantity (${it.remainingQty}) for '${it.productName}'.`
@@ -238,10 +332,12 @@ export default function PurchaseDetailPage({ params }: PageProps) {
     try {
       const payload = {
         notes: inwardNotes.trim() || undefined,
+        idempotencyKey: inwardIdempotencyKey || undefined,
         items: activeInwardItems.map((it) => ({
           itemId: it.itemId,
           productId: it.productId || undefined,
           receivedQty: Number(it.receivedQty),
+          destinationLocationId: it.destinationLocationId || defaultDestinationId || undefined,
           batches: it.batches.map((b) => ({
             batchNumber: b.batchNumber.trim().toUpperCase(),
             manufacturingDate: b.manufacturingDate ? new Date(b.manufacturingDate).toISOString() : undefined,
@@ -261,9 +357,12 @@ export default function PurchaseDetailPage({ params }: PageProps) {
       if (!res.ok) throw new Error(data.error?.message || "Failed to confirm stock inward");
 
       setIsInwardOpen(false);
+      toast.success("Goods received (GRN) confirmed and warehouse stock updated.");
       setRefreshKey((k) => k + 1);
     } catch (err) {
-      setInwardError(err instanceof Error ? err.message : "Failed to confirm stock inward");
+      const msg = err instanceof Error ? err.message : "Failed to confirm stock inward";
+      setInwardError(msg);
+      toast.error(msg);
     } finally {
       setInwarding(false);
     }
@@ -287,9 +386,12 @@ export default function PurchaseDetailPage({ params }: PageProps) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error?.message || "Failed to cancel purchase bill");
       setIsCancelOpen(false);
+      toast.success("Purchase bill cancelled.");
       setRefreshKey((k) => k + 1);
     } catch (err) {
-      setCancelError(err instanceof Error ? err.message : "Failed to cancel purchase bill");
+      const msg = err instanceof Error ? err.message : "Failed to cancel purchase bill";
+      setCancelError(msg);
+      toast.error(msg);
     } finally {
       setCancelling(false);
     }
@@ -323,10 +425,15 @@ export default function PurchaseDetailPage({ params }: PageProps) {
   const canInward =
     purchase.status === "PENDING_RECEIPT" || purchase.status === "PARTIALLY_RECEIVED";
 
+  const canEdit = purchase.status !== "CANCELLED";
+  const isAmendMode =
+    purchase.status === "PARTIALLY_RECEIVED" || purchase.status === "RECEIVED";
+
   const canCancel =
-    purchase.status !== "CANCELLED" &&
-    purchase.status !== "RECEIVED" &&
-    (purchase.receivedQty || 0) === 0;
+    (purchase.status === "DRAFT" || purchase.status === "PENDING_RECEIPT") &&
+    (purchase.receivedQty || 0) === 0 &&
+    (purchase.amountPaid || 0) === 0 &&
+    (purchase.advanceAdjustments?.length || 0) === 0;
 
   const canSettlePayment =
     (purchase.status === "RECEIVED" || purchase.status === "PARTIALLY_RECEIVED") &&
@@ -382,6 +489,17 @@ export default function PurchaseDetailPage({ params }: PageProps) {
               leftIcon={<Truck className="w-4 h-4" />}
             >
               Receive / Inward Stock
+            </Button>
+          )}
+
+          {canEdit && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setIsEditOpen(true)}
+              leftIcon={<Edit3 className="w-4 h-4" />}
+            >
+              {isAmendMode ? "Amend Purchase" : "Edit Purchase"}
             </Button>
           )}
 
@@ -522,11 +640,16 @@ export default function PurchaseDetailPage({ params }: PageProps) {
                 <TableRow key={idx} className="hover:bg-slate-50/50">
                   <TableCell className="text-slate-400 font-mono text-xs">{idx + 1}</TableCell>
                   <TableCell>
-                    <div className="font-medium text-slate-900 flex items-center gap-2">
+                    <div className="font-medium text-slate-900 flex flex-wrap items-center gap-2">
                       <span>{item.productSnapshot?.name || "Product"}</span>
-                      {item.isManualProduct && !item.saveToCatalogue && (
+                      {item.isManualProduct && !item.saveToCatalogue && !item.conversionAdjustmentNumber && (
                         <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-normal">
                           Purchase-only
+                        </span>
+                      )}
+                      {item.conversionAdjustmentNumber && (
+                        <span className="text-[10px] bg-emerald-50 border border-emerald-200 text-[#176B3A] px-1.5 py-0.5 rounded font-medium">
+                          Converted to Tracked Stock ({item.conversionAdjustmentNumber})
                         </span>
                       )}
                       {item.isManualProduct && item.saveToCatalogue && (
@@ -618,6 +741,42 @@ export default function PurchaseDetailPage({ params }: PageProps) {
                     <div className="text-slate-600">
                       <strong>Received By: </strong> {rec.receivedByName}
                     </div>
+                    {rec.items && rec.items.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-slate-200/60">
+                        {rec.items.map((ri, riIdx) => (
+                          <div
+                            key={riIdx}
+                            className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-700"
+                          >
+                            <span className="font-medium text-slate-800">
+                              {ri.productName || "Item"} ({ri.receivedQty})
+                              {!ri.productId && !ri.conversionAdjustmentNumber && (
+                                <span className="ml-1.5 text-[10px] text-amber-700 bg-amber-50 px-1 py-0.5 rounded">
+                                  Non-Stock (Purchase-Only)
+                                </span>
+                              )}
+                              {ri.conversionAdjustmentNumber && (
+                                <span className="ml-1.5 text-[10px] text-[#176B3A] bg-emerald-50 px-1 py-0.5 rounded">
+                                  Tracked ({ri.conversionAdjustmentNumber})
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-[#176B3A] font-medium">
+                              {ri.destinationAllocations && ri.destinationAllocations.length > 0
+                                ? ri.destinationAllocations
+                                    .map(
+                                      (a) =>
+                                        `${a.destinationLocationName || "Location"}: ${a.quantity}`
+                                    )
+                                    .join(" | ")
+                                : ri.destinationLocationName ||
+                                  rec.destinationLocationName ||
+                                  "Retail / Legacy"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {rec.notes && (
                       <p className="text-slate-500 italic">Notes: {rec.notes}</p>
                     )}
@@ -734,22 +893,94 @@ export default function PurchaseDetailPage({ params }: PageProps) {
             Confirm goods physically received into stock. This atomically updates product stock, batch inventories, and vendor payable balance.
           </p>
 
+          {warehouseLocations.length > 0 && (
+            <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/50 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-emerald-900">
+                  Default Destination (Inventory or Warehouse)
+                </label>
+                <span className="text-[10px] text-emerald-700">
+                  Override per item or split destinations below
+                </span>
+              </div>
+              <select
+                value={defaultDestinationId}
+                onChange={(e) => {
+                  const nextLocId = e.target.value;
+                  setDefaultDestinationId(nextLocId);
+                  setInwardItems((prev) =>
+                    prev.map((it) => ({
+                      ...it,
+                      destinationLocationId: nextLocId || undefined,
+                    }))
+                  );
+                }}
+                className="w-full h-8 px-2.5 rounded-md border border-emerald-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              >
+                <option value="">Select destination...</option>
+                {warehouseLocations.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.type === "RETAIL" ? "Inventory" : "Warehouse"} — {loc.name} ({loc.code})
+                    {loc.isDefaultWarehouse ? " [Default]" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="max-h-96 overflow-y-auto space-y-4 pr-1">
             {inwardItems.map((item, idx) => (
               <div
                 key={idx}
                 className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-3 text-xs"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-slate-800 text-sm">
                     {idx + 1}. {item.productName}
                   </span>
-                  <Badge variant="neutral" size="sm">
-                    Remaining: {item.remainingQty} {item.primaryUnit}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    {warehouseLocations.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInwardItems((prev) => {
+                            const altLoc =
+                              warehouseLocations.find((l) => l.id !== item.destinationLocationId) ||
+                              warehouseLocations[0];
+                            const clone = {
+                              ...item,
+                              receivedQty: 0,
+                              destinationLocationId: altLoc?.id,
+                              batches: item.batches.map((b) => ({ ...b, quantity: 0 })),
+                            };
+                            const next = [...prev];
+                            next.splice(idx + 1, 0, clone);
+                            return next;
+                          });
+                        }}
+                        className="text-[11px] font-semibold text-[#176B3A] hover:underline"
+                      >
+                        + Split Destination
+                      </button>
+                    )}
+                    {inwardItems.filter((it) => (it.itemId || it.productName) === (item.itemId || item.productName)).length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInwardItems((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-[11px] font-semibold text-rose-600 hover:underline"
+                      >
+                        Remove Split
+                      </button>
+                    )}
+                    <Badge variant="neutral" size="sm">
+                      Remaining: {item.remainingQty} {item.primaryUnit}
+                    </Badge>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       Received Quantity ({item.primaryUnit}) *
@@ -779,6 +1010,32 @@ export default function PurchaseDetailPage({ params }: PageProps) {
                       className="h-8 text-xs bg-white font-bold"
                     />
                   </div>
+                  {warehouseLocations.length > 0 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Destination Warehouse
+                      </label>
+                      <select
+                        value={item.destinationLocationId || ""}
+                        onChange={(e) => {
+                          const val = e.target.value || undefined;
+                          setInwardItems((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, destinationLocationId: val } : it
+                            )
+                          );
+                        }}
+                        className="w-full h-8 px-2 rounded-md border border-slate-300 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                      >
+                        <option value="">Use Default</option>
+                        {warehouseLocations.map((loc) => (
+                          <option key={loc.id} value={loc.id}>
+                            {loc.name} ({loc.code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
 
                 {/* Batch entry */}
@@ -1036,6 +1293,19 @@ export default function PurchaseDetailPage({ params }: PageProps) {
           prefilledPurchaseId={purchase.id || purchase._id}
           prefilledAmount={purchase.outstandingAmount}
           onSuccess={() => setRefreshKey((k) => k + 1)}
+        />
+      )}
+
+      {/* Edit / Amend Purchase Modal */}
+      {purchase && (
+        <NewPurchaseModal
+          open={isEditOpen}
+          editPurchase={purchase}
+          onClose={() => setIsEditOpen(false)}
+          onSuccess={() => {
+            setIsEditOpen(false);
+            setRefreshKey((k) => k + 1);
+          }}
         />
       )}
     </div>

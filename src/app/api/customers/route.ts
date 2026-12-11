@@ -21,6 +21,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const search = searchParams.get("search") || undefined;
   const status = searchParams.get("status") || undefined;
   const hasCredit = searchParams.get("hasCredit") === "true" ? true : undefined;
+  const balanceStatus = searchParams.get("balanceStatus") || undefined;
   const isAutocomplete = searchParams.get("autocomplete") === "true";
   const page = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : 1;
   const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : 20;
@@ -37,7 +38,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     }
   }
 
-  const parsed = customerQuerySchema.safeParse({ search, status, hasCredit, page, limit });
+  const parsed = customerQuerySchema.safeParse({ search, status, hasCredit, balanceStatus, page, limit });
   if (!parsed.success) {
     const errorMsg = parsed.error.issues.map((i) => i.message).join(", ");
     return errorResponse(errorMsg, HTTP_STATUS.BAD_REQUEST);

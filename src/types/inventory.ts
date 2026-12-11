@@ -1,9 +1,14 @@
 export type StockAdjustmentReason =
+  | "OPENING_STOCK"
   | "PHYSICAL_CORRECTION"
   | "DAMAGED_GOODS"
   | "EXPIRED_GOODS"
   | "STOCK_LOSS"
   | "DATA_CORRECTION"
+  | "TRANSFER_DISPATCH"
+  | "TRANSFER_RECEIPT"
+  | "TRANSFER_DISCREPANCY"
+  | "PURCHASE_ONLY_TO_TRACKED_STOCK_CORRECTION"
   | "OTHER";
 
 export type StockAdjustmentType = "INCREASE" | "DECREASE";
@@ -27,6 +32,12 @@ export interface IStockAdjustment {
   newQuantity: number;
   reason: StockAdjustmentReason;
   explanation: string;
+  enteredQuantity?: number;
+  enteredUnit?: string;
+  unitCost?: number;
+  totalValue?: number;
+  expiryDate?: string;
+  idempotencyKey?: string;
   createdById: string;
   createdByName: string;
   createdAt: string;
@@ -40,6 +51,19 @@ export interface IStockAdjustmentInput {
   adjustmentQuantity: number;
   reason: StockAdjustmentReason;
   explanation: string;
+}
+
+export interface IOpeningStockInput {
+  productId: string;
+  quantity: number;
+  unit?: string;
+  batchNumber: string;
+  manufacturingDate?: string;
+  expiryDate?: string;
+  unitCost?: number;
+  reason?: StockAdjustmentReason;
+  explanation?: string;
+  idempotencyKey?: string;
 }
 
 export interface IStockCountItem {
@@ -134,6 +158,11 @@ export interface IExpiryBatchItem {
 export interface IInventoryValuation {
   totalValuation: number;
   totalQuantity: number;
+  quantityByUnit?: Array<{
+    unit: string;
+    totalQuantity: number;
+    productCount: number;
+  }>;
   byCategory: Array<{
     categoryId: string;
     categoryName: string;
@@ -154,6 +183,7 @@ export interface IInventoryValuation {
 }
 
 export type StockMovementType =
+  | "OPENING_STOCK"
   | "PURCHASE_INWARD"
   | "SALE_DEDUCTION"
   | "SALE_CANCELLATION_RESTORE"
@@ -183,6 +213,21 @@ export interface IStockMovement {
 export interface IInventoryOverview {
   totalActiveProducts: number;
   totalStockQuantity: number;
+  stockByUnit?: Array<{
+    unit: string;
+    totalQuantity: number;
+    productCount: number;
+  }>;
+  products?: Array<{
+    productId: string;
+    name: string;
+    sku: string;
+    primaryUnit: string;
+    currentStock: number;
+    batchCount: number;
+    stockStatus: "OUT_OF_STOCK" | "LOW_STOCK" | "IN_STOCK";
+    valuation: number;
+  }>;
   totalInventoryValuation: number;
   lowStockCount: number;
   outOfStockCount: number;

@@ -21,6 +21,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/toast";
 import type { ISupplierPayment } from "@/types/supplier-payment";
 
 interface PaymentDetailsDialogProps {
@@ -64,6 +65,7 @@ export function PaymentDetailsDialog({
   payment,
   onSuccess,
 }: PaymentDetailsDialogProps) {
+  const toast = useToast();
   const [isReversing, setIsReversing] = useState(false);
   const [reversalReason, setReversalReason] = useState("");
   const [submittingReversal, setSubmittingReversal] = useState(false);
@@ -115,10 +117,13 @@ export function PaymentDetailsDialog({
       }
 
       setIsReversing(false);
+      toast.success(`Payment voucher ${payment.paymentNumber} reversed.`);
       onOpenChange(false);
       onSuccess();
     } catch (err) {
-      setReversalError(err instanceof Error ? err.message : "Failed to reverse payment");
+      const msg = err instanceof Error ? err.message : "Failed to reverse payment";
+      setReversalError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingReversal(false);
     }

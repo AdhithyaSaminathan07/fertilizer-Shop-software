@@ -21,6 +21,10 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { ReturnsNav } from "@/components/returns/returns-nav";
+import { Dialog } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/toast";
 import { ReturnActionDialog } from "@/components/returns/return-action-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -54,6 +58,18 @@ export default function SalesReturnDetailPage({ params }: PageProps) {
     action: null,
   });
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const toast = useToast();
+
+  // Settlement modal state
+  const [refundDialogOpen, setRefundDialogOpen] = useState(false);
+  const [refundAmount, setRefundAmount] = useState("");
+  const [refundMethod, setRefundMethod] = useState<"CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE">("CASH");
+  const [refundReference, setRefundReference] = useState("");
+  const [refundDate, setRefundDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [refundNotes, setRefundNotes] = useState("");
+  const [refundIdempotencyKey, setRefundIdempotencyKey] = useState("");
+  const [refundError, setRefundError] = useState<string | null>(null);
+  const [submittingRefund, setSubmittingRefund] = useState(false);
 
   useEffect(() => {
     let ignore = false;
@@ -62,7 +78,7 @@ export default function SalesReturnDetailPage({ params }: PageProps) {
         const res = await fetch(`/api/sales-returns/${id}`);
         const json = await res.json();
         if (!ignore && res.ok) {
-          setSalesReturn(json.data);
+          setSalesReturn(json.data?.salesReturn || json.data);
           setError(null);
         } else if (!ignore) {
           setError(json.error?.message || json.message || "Failed to load sales return details");
@@ -254,7 +270,7 @@ export default function SalesReturnDetailPage({ params }: PageProps) {
         <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800 flex items-start gap-2.5">
           <Info className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
           <div>
-            <span className="font-semibold">Independent Returns Architecture Notice:</span> This sales return is maintained as an independent operational audit record. Approving or managing this return does not modify physical inventory quantities, customer khata balances, or cashbook ledgers.
+            <span className="font-semibold">Location-Aware Stock &amp; Credit Policy:</span> Approving this return updates physical stock only if marked resalable (to the selected Retail Shop or Godown), adjusts outstanding credit on the sale/customer if applicable, and requires a separate refund settlement entry for any cash/bank payout.
           </div>
         </div>
 
@@ -365,6 +381,332 @@ export default function SalesReturnDetailPage({ params }: PageProps) {
             </CardContent>
           </Card>
         </div>
+
+        {/* 3-Stage Settlement & Refund Tracking */}
+        {(() => {
+          const approvedTotal = Number(salesReturn.refundTotal || 0);
+          const creditAdjusted = Number(salesReturn.creditAdjustedAmount || 0);
+          const alreadyRefunded = Number(salesReturn.refundSettledAmount || 0);
+          const remainingRefund = Math.max(
+            0,
+            Math.round((Number(salesReturn.pendingRefundAmount ?? Math.max(0, approvedTotal - creditAdjusted - alreadyRefunded))) * 100) / 100
+          );
+          const settlementStatus =
+            remainingRefund <= 0
+              ? "REFUNDED"
+              : alreadyRefunded > 0
+                ? "PARTIALLY_REFUNDED"
+                : "NOT_REFUNDED";
+          const history = Array.isArray(salesReturn.settlementHistory) ? salesReturn.settlementHistory : [];
+
+          const statusVariant =
+            settlementStatus === "REFUNDED"
+              ? "success"
+              : settlementStatus === "PARTIALLY_REFUNDED"
+                ? "warning"
+                : "neutral";
+
+          const openRefundModal = () => {
+            setRefundAmount(remainingRefund.toFixed(2));
+            setRefundMethod(
+              salesReturn.refundMethod === "UPI" ||
+                salesReturn.refundMethod === "BANK_TRANSFER" ||
+                salesReturn.refundMethod === "CHEQUE"
+                ? salesReturn.refundMethod
+                : "CASH"
+            );
+            setRefundReference("");
+            setRefundDate(new Date().toISOString().split("T")[0]);
+            setRefundNotes("");
+            setRefundIdempotencyKey(`sr-${salesReturn._id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+            setRefundError(null);
+            setRefundDialogOpen(true);
+          };
+
+          const handleRecordRefund = async (e: React.FormEvent) => {
+            e.preventDefault();
+            if (submittingRefund) return;
+            const parsedAmount = Number(refundAmount);
+            if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+              setRefundError("Refund amount must be greater than ₹0.00.");
+              return;
+            }
+            if (parsedAmount > remainingRefund + 0.001) {
+              setRefundError(`Refund amount cannot exceed remaining balance (₹${remainingRefund.toLocaleString("en-IN", { minimumFractionDigits: 2 })}).`);
+              return;
+            }
+            setRefundError(null);
+            setSubmittingRefund(true);
+            try {
+              const res = await fetch(`/api/sales-returns/${salesReturn._id}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "record_refund",
+                  amount: Math.round(parsedAmount * 100) / 100,
+                  method: refundMethod,
+                  date: refundDate || undefined,
+                  reference: refundReference.trim() || undefined,
+                  notes: refundNotes.trim() || undefined,
+                  idempotencyKey: refundIdempotencyKey || undefined,
+                }),
+              });
+              const json = await res.json();
+              if (!res.ok || !json.success) {
+                throw new Error(json.error || "Failed to record refund");
+              }
+              toast.success("Refund recorded successfully");
+              setRefundDialogOpen(false);
+              setRefreshTrigger((t) => t + 1);
+            } catch (err: any) {
+              setRefundError(err?.message || "Failed to record refund");
+            } finally {
+              setSubmittingRefund(false);
+            }
+          };
+
+          return (
+            <>
+              <Card className="border-slate-200">
+                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-800">Sales Return Settlement</h3>
+                    <p className="text-xs text-slate-500">
+                      Stage 1: Return Approval → Stage 2: Credit Adjustment → Stage 3: Cash/Bank Settlement
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={statusVariant}>{settlementStatus.replace(/_/g, " ")}</Badge>
+                    {salesReturn.status === "APPROVED" && remainingRefund > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white"
+                        onClick={openRefundModal}
+                      >
+                        Record Refund
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <CardContent className="p-4 space-y-4">
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[11px] uppercase tracking-wide text-slate-500 font-medium">Approved Return</p>
+                      <p className="text-base font-bold text-slate-900 mt-1">
+                        ₹{approvedTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[11px] uppercase tracking-wide text-slate-500 font-medium">Credit Adjusted</p>
+                      <p className="text-base font-bold text-slate-900 mt-1">
+                        ₹{creditAdjusted.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+                      <p className="text-[11px] uppercase tracking-wide text-emerald-700 font-medium">Already Refunded</p>
+                      <p className="text-base font-bold text-emerald-800 mt-1">
+                        ₹{alreadyRefunded.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                      <p className="text-[11px] uppercase tracking-wide text-amber-700 font-medium">Remaining Refund</p>
+                      <p className="text-base font-bold text-amber-800 mt-1">
+                        ₹{remainingRefund.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600 mb-2">
+                      Settlement History
+                    </h4>
+                    {history.length === 0 ? (
+                      <p className="text-sm text-slate-500 py-3 px-3 rounded-lg border border-dashed border-slate-200 bg-slate-50/50">
+                        {salesReturn.status === "APPROVED" && remainingRefund === 0 && creditAdjusted > 0
+                          ? "Full return amount was adjusted against customer balance. No cash/bank payout pending."
+                          : "No cash or bank refund settlements recorded yet."}
+                      </p>
+                    ) : (
+                      <>
+                        <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
+                          <table className="w-full text-sm">
+                            <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
+                              <tr>
+                                <th className="text-left px-3 py-2 font-medium">Date</th>
+                                <th className="text-right px-3 py-2 font-medium">Amount</th>
+                                <th className="text-left px-3 py-2 font-medium">Method</th>
+                                <th className="text-left px-3 py-2 font-medium">Reference</th>
+                                <th className="text-left px-3 py-2 font-medium">Notes</th>
+                                <th className="text-left px-3 py-2 font-medium">Recorded By</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200">
+                              {history.map((entry, idx) => (
+                                <tr key={entry.idempotencyKey || idx} className="hover:bg-slate-50/50">
+                                  <td className="px-3 py-2 text-slate-700">
+                                    {entry.date ? new Date(entry.date).toLocaleDateString("en-IN") : "-"}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-semibold text-emerald-700">
+                                    ₹{Number(entry.amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-700">{entry.method}</td>
+                                  <td className="px-3 py-2 font-mono text-xs text-slate-600">{entry.reference || "-"}</td>
+                                  <td className="px-3 py-2 text-slate-600">{entry.notes || "-"}</td>
+                                  <td className="px-3 py-2 text-slate-600">{entry.recordedByName || "-"}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="md:hidden space-y-2">
+                          {history.map((entry, idx) => (
+                            <div
+                              key={entry.idempotencyKey || idx}
+                              className="rounded-lg border border-slate-200 p-3 text-sm space-y-1"
+                            >
+                              <div className="flex justify-between items-center">
+                                <span className="font-semibold text-emerald-700">
+                                  ₹{Number(entry.amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                                </span>
+                                <span className="text-xs text-slate-500">
+                                  {entry.date ? new Date(entry.date).toLocaleDateString("en-IN") : "-"}
+                                </span>
+                              </div>
+                              <div className="flex justify-between text-xs text-slate-600">
+                                <span>Method: {entry.method}</span>
+                                <span className="font-mono">{entry.reference || "-"}</span>
+                              </div>
+                              {(entry.notes || entry.recordedByName) && (
+                                <div className="text-xs text-slate-500 pt-1 border-t border-slate-100 flex justify-between">
+                                  <span>{entry.notes || "-"}</span>
+                                  <span>By {entry.recordedByName || "-"}</span>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Dialog
+                open={refundDialogOpen}
+                onOpenChange={(open) => {
+                  if (!submittingRefund) setRefundDialogOpen(open);
+                }}
+                title="Record Customer Refund"
+                description={`Record cash or bank refund payout for ${salesReturn.returnNumber}`}
+                maxWidth="md"
+              >
+                <form onSubmit={handleRecordRefund} className="space-y-4">
+                  <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800 flex justify-between">
+                    <span>Remaining Refundable Balance:</span>
+                    <span className="font-bold">
+                      ₹{remainingRefund.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Refund Amount (₹) *
+                      </label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        max={remainingRefund}
+                        value={refundAmount}
+                        onChange={(e) => setRefundAmount(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Refund Method *
+                      </label>
+                      <select
+                        value={refundMethod}
+                        onChange={(e) =>
+                          setRefundMethod(e.target.value as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE")
+                        }
+                        className="w-full h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      >
+                        <option value="CASH">Cash</option>
+                        <option value="UPI">UPI</option>
+                        <option value="BANK_TRANSFER">Bank Transfer</option>
+                        <option value="CHEQUE">Cheque</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Refund Date *
+                      </label>
+                      <Input
+                        type="date"
+                        value={refundDate}
+                        onChange={(e) => setRefundDate(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Reference Number
+                      </label>
+                      <Input
+                        type="text"
+                        placeholder="UPI Ref / Cheque No / UTR"
+                        value={refundReference}
+                        onChange={(e) => setRefundReference(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+                    <textarea
+                      rows={2}
+                      placeholder="Optional payout notes..."
+                      value={refundNotes}
+                      onChange={(e) => setRefundNotes(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+
+                  {refundError && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      {refundError}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={submittingRefund}
+                      onClick={() => setRefundDialogOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={submittingRefund}
+                      className="bg-emerald-700 hover:bg-emerald-800 text-white"
+                    >
+                      {submittingRefund ? "Recording..." : "Confirm Refund"}
+                    </Button>
+                  </div>
+                </form>
+              </Dialog>
+            </>
+          );
+        })()}
 
         {/* Returned Items Table */}
         <Card className="border-slate-200">

@@ -9,7 +9,6 @@ import {
   PackageCheck,
   Building,
 } from "lucide-react";
-import { InventoryNav } from "@/components/inventory/inventory-nav";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -80,35 +79,27 @@ export default function InventoryValuationPage() {
   const totalVal = data?.totalValuation || 0;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
-              <TrendingUp className="h-6 w-6 text-emerald-600" />
-              Inventory Valuation Report
-            </h1>
-            <p className="text-sm text-slate-500">
-              Authoritative stock asset valuation computed using batch and purchase cost data
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setLoading(true);
-              setRefreshTrigger((prev) => prev + 1);
-            }}
-            disabled={loading}
-            className="gap-1.5 self-start sm:self-auto"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-        </div>
-
-        {/* Tab Subnavigation */}
-        <InventoryNav />
+    <div className="space-y-5 min-w-0">
+      {/* Compact Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
+          <TrendingUp className="h-6 w-6 text-emerald-600 shrink-0" />
+          <span>Stock Valuation</span>
+        </h1>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setLoading(true);
+            setRefreshTrigger((prev) => prev + 1);
+          }}
+          disabled={loading}
+          className="gap-1.5 w-full sm:w-auto justify-center"
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+          Refresh
+        </Button>
+      </div>
 
         {/* Summary Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -131,16 +122,25 @@ export default function InventoryValuationPage() {
 
           <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm">
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-              Total Units in Stock
+              Stock by Primary Unit
             </span>
-            <div className="text-3xl font-extrabold text-slate-900 mt-2">
+            <div className="mt-2 flex flex-wrap gap-2">
               {loading ? (
                 <Skeleton className="h-9 w-28" />
+              ) : data?.quantityByUnit && data.quantityByUnit.length > 0 ? (
+                data.quantityByUnit.map((u) => (
+                  <span
+                    key={u.unit}
+                    className="inline-flex items-baseline gap-1 px-2.5 py-1 rounded-md bg-slate-100 text-slate-900 text-sm font-bold"
+                  >
+                    {u.totalQuantity.toLocaleString()} <span className="text-xs font-semibold text-slate-600">{u.unit}</span>
+                  </span>
+                ))
               ) : (
-                (data?.totalQuantity || 0).toLocaleString()
+                <span className="text-2xl font-extrabold text-slate-900">0</span>
               )}
             </div>
-            <p className="text-xs text-slate-500 mt-1">Across all active catalog items</p>
+            <p className="text-xs text-slate-500 mt-2">Separated by unit (never mixed)</p>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm">
@@ -215,8 +215,9 @@ export default function InventoryValuationPage() {
           </div>
         )}
 
-        {/* Product-wise Table */}
+        {/* Desktop Table & Mobile Cards */}
         <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+          <div className="hidden md:block">
           <Table>
             <TableHeader className="bg-slate-50/75">
               <TableRow>
@@ -274,6 +275,61 @@ export default function InventoryValuationPage() {
               )}
             </TableBody>
           </Table>
+          </div>
+
+          {/* Mobile Product Valuation Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {loading ? (
+              <div className="p-3 space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={i} className="h-20 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : !data?.byProduct || data.byProduct.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-500">
+                No products found for valuation.
+              </div>
+            ) : (
+              data.byProduct.map((p) => {
+                const pct = totalVal > 0 ? ((p.valuation / totalVal) * 100).toFixed(1) : "0.0";
+                return (
+                  <div key={p.productId} className="p-3.5 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">{p.name}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {p.categoryName} &bull; {p.sku}
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded shrink-0">
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2">
+                      <div>
+                        <span className="block text-[10px] text-slate-500">Stock</span>
+                        <span className="font-semibold text-slate-800">
+                          {p.currentStock} {p.primaryUnit}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-slate-500">Avg Cost</span>
+                        <span className="font-semibold text-slate-800">
+                          ₹{p.averageUnitCost.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-[10px] text-slate-500">Valuation</span>
+                        <span className="font-bold text-emerald-700">
+                          ₹{p.valuation.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       </div>
   );

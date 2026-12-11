@@ -18,6 +18,18 @@ export interface IStockAdjustmentDocument extends Document {
   newQuantity: number;
   reason: StockAdjustmentReason;
   explanation: string;
+  enteredQuantity?: number;
+  enteredUnit?: string;
+  unitCost?: number;
+  totalValue?: number;
+  expiryDate?: Date;
+  locationId?: mongoose.Types.ObjectId;
+  locationName?: string;
+  sourceLocationId?: mongoose.Types.ObjectId;
+  destinationLocationId?: mongoose.Types.ObjectId;
+  transferId?: mongoose.Types.ObjectId;
+  transferNumber?: string;
+  idempotencyKey?: string;
   createdById: mongoose.Types.ObjectId;
   createdByName: string;
   createdAt: Date;
@@ -85,15 +97,72 @@ const StockAdjustmentSchema = new Schema<IStockAdjustmentDocument>(
     reason: {
       type: String,
       enum: [
+        "OPENING_STOCK",
         "PHYSICAL_CORRECTION",
         "DAMAGED_GOODS",
         "EXPIRED_GOODS",
         "STOCK_LOSS",
         "DATA_CORRECTION",
+        "TRANSFER_DISPATCH",
+        "TRANSFER_RECEIPT",
+        "TRANSFER_DISCREPANCY",
+        "PURCHASE_ONLY_TO_TRACKED_STOCK_CORRECTION",
         "OTHER",
       ],
       required: true,
       index: true,
+    },
+    enteredQuantity: {
+      type: Number,
+      min: 0.0001,
+    },
+    enteredUnit: {
+      type: String,
+      trim: true,
+      uppercase: true,
+    },
+    unitCost: {
+      type: Number,
+      min: 0,
+    },
+    totalValue: {
+      type: Number,
+      min: 0,
+    },
+    expiryDate: {
+      type: Date,
+    },
+    locationId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockLocation",
+      index: true,
+    },
+    locationName: {
+      type: String,
+      trim: true,
+    },
+    sourceLocationId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockLocation",
+    },
+    destinationLocationId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockLocation",
+    },
+    transferId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockTransfer",
+    },
+    transferNumber: {
+      type: String,
+      trim: true,
+      uppercase: true,
+    },
+    idempotencyKey: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
     },
     explanation: {
       type: String,
@@ -119,6 +188,10 @@ const StockAdjustmentSchema = new Schema<IStockAdjustmentDocument>(
         ret.id = ret._id.toString();
         ret.productId = ret.productId?.toString();
         if (ret.batchId) ret.batchId = ret.batchId.toString();
+        if (ret.locationId) ret.locationId = ret.locationId.toString();
+        if (ret.sourceLocationId) ret.sourceLocationId = ret.sourceLocationId.toString();
+        if (ret.destinationLocationId) ret.destinationLocationId = ret.destinationLocationId.toString();
+        if (ret.transferId) ret.transferId = ret.transferId.toString();
         ret.createdById = ret.createdById?.toString();
         delete ret.__v;
         return ret;

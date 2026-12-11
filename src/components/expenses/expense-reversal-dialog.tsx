@@ -4,6 +4,7 @@ import * as React from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import { formatCurrency } from "@/lib/formatters";
 import type { IExpense } from "@/types/expense";
 
@@ -23,6 +24,7 @@ function ReversalDialogContent({
   onSuccess: () => void;
   expense: IExpense;
 }) {
+  const toast = useToast();
   const [reason, setReason] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -49,10 +51,13 @@ function ReversalDialogContent({
         throw new Error(data.error?.message || "Failed to reverse expense");
       }
 
+      toast.success(`Expense ${expense.expenseNumber} reversed and cashbook balance restored.`);
       onSuccess();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      const msg = err instanceof Error ? err.message : "An error occurred";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Sprout, Building2, ShieldCheck } from "lucide-react";
+import { X, Sprout, Building2, ShieldCheck, ChevronDown } from "lucide-react";
 import { NAV_ITEMS } from "./sidebar";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,11 @@ interface MobileDrawerProps {
 
 export function MobileDrawer({ open, onClose }: MobileDrawerProps) {
   const pathname = usePathname();
+  const [expandedGroups, setExpandedGroups] = React.useState<Record<string, boolean>>({});
+
+  const toggleGroup = (title: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [title]: !(prev[title] ?? false) }));
+  };
 
   // Close drawer automatically on route change
   React.useEffect(() => {
@@ -113,8 +118,68 @@ export function MobileDrawer({ open, onClose }: MobileDrawerProps) {
                 Main Navigation
               </div>
               {NAV_ITEMS.map((item) => {
-                const isActive = pathname === item.href;
+                const hasChildren = Boolean(item.children && item.children.length > 0);
+                const childActive = hasChildren
+                  ? item.children!.some((c) => {
+                      const base = c.href.split("?")[0];
+                      return pathname === base || (base !== "/" && pathname.startsWith(base + "/"));
+                    })
+                  : false;
+                const isActive = hasChildren ? childActive || pathname === item.href : pathname === item.href;
+                const expanded = hasChildren && (expandedGroups[item.title] ?? childActive);
                 const Icon = item.icon;
+
+                if (hasChildren) {
+                  return (
+                    <div key={item.title} className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(item.title)}
+                        className={cn(
+                          "flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-xs font-medium transition-colors min-h-[44px]",
+                          isActive
+                            ? "bg-[#EAF5EE] text-[#176B3A] font-semibold"
+                            : "text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                        )}
+                      >
+                        <div className="flex items-center gap-3">
+                          <Icon className={cn("h-4 w-4", isActive ? "text-[#176B3A]" : "text-slate-400")} />
+                          <span>{item.title}</span>
+                        </div>
+                        <ChevronDown
+                          className={cn(
+                            "h-4 w-4 text-slate-400 transition-transform duration-150",
+                            expanded && "rotate-180 text-[#176B3A]"
+                          )}
+                        />
+                      </button>
+                      {expanded && (
+                        <div className="pl-8 pr-2 space-y-0.5 pb-1">
+                          {item.children!.map((sub) => {
+                            const subActive =
+                              pathname === sub.href ||
+                              (sub.href === "/purchases" && pathname.startsWith("/purchases/"));
+                            return (
+                              <Link
+                                key={sub.href}
+                                href={sub.href}
+                                onClick={onClose}
+                                className={cn(
+                                  "flex items-center rounded-md px-3 py-2 text-xs min-h-[38px] transition-colors",
+                                  subActive
+                                    ? "bg-emerald-50 text-[#176B3A] font-semibold border-l-2 border-[#176B3A]"
+                                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                                )}
+                              >
+                                {sub.title}
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
 
                 return (
                   <Link

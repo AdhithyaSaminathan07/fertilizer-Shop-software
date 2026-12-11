@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db";
+import { getNextFormattedNumber, getYearMonthPrefix } from "@/lib/counter";
 import { SupplierPayment, type ISupplierPaymentDocument } from "@/models/supplier-payment";
 import { Supplier } from "@/models/supplier";
 import { Purchase } from "@/models/purchase";
@@ -165,29 +166,23 @@ export async function absorbSupplierAdvanceWithProvenance(params: {
 /**
  * Generates sequential collision-proof supplier payment number: PAY-YYYYMM-XXXX
  */
-export async function generatePaymentNumber(session?: mongoose.ClientSession): Promise<string> {
-  const now = new Date();
-  const yearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const prefix = `PAY-${yearMonth}-`;
-
-  let query = SupplierPayment.findOne(
-    { paymentNumber: { $regex: `^${prefix}` } },
-    { paymentNumber: 1 }
-  ).sort({ paymentNumber: -1 });
-
-  if (session) query = query.session(session);
-  const lastPayment = await query;
-
-  let seq = 1;
-  if (lastPayment && lastPayment.paymentNumber) {
-    const parts = lastPayment.paymentNumber.split("-");
-    const lastSeq = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(lastSeq)) {
-      seq = lastSeq + 1;
-    }
-  }
-
-  return `${prefix}${String(seq).padStart(4, "0")}`;
+export async function generatePaymentNumber(_session?: mongoose.ClientSession): Promise<string> {
+  const prefix = getYearMonthPrefix("PAY");
+  return getNextFormattedNumber({
+    prefix,
+    findMaxExistingSeq: async () => {
+      const lastPayment = await SupplierPayment.findOne(
+        { paymentNumber: { $regex: `^${prefix}` } },
+        { paymentNumber: 1 }
+      )
+        .sort({ paymentNumber: -1 })
+        .lean();
+      if (!lastPayment?.paymentNumber) return 0;
+      const parts = lastPayment.paymentNumber.split("-");
+      const lastSeq = parseInt(parts[parts.length - 1], 10);
+      return isNaN(lastSeq) ? 0 : lastSeq;
+    },
+  });
 }
 
 /**

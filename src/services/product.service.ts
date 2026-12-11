@@ -6,6 +6,10 @@ import { Category } from "@/models/category";
 import { Batch } from "@/models/batch";
 import { logAuditEvent } from "@/lib/auth";
 import { calculateMargin } from "@/lib/units";
+import {
+  getRetailLocation,
+  getRetailStockSnapshot,
+} from "@/services/warehouse-stock.service";
 import { CreateProductInput, UpdateProductInput } from "@/validations/product";
 import { StockStatus } from "@/types/product";
 
@@ -65,22 +69,70 @@ export async function listProducts(options: {
     ];
   }
 
-  // Stock status filter
-  if (options.stockStatus === "OUT_OF_STOCK") {
-    query.currentStock = { $lte: 0 };
-  } else if (options.stockStatus === "IN_STOCK") {
-    query.currentStock = { $gt: 0 };
+  const retailLocation = await getRetailLocation();
+  const useRetailStockStatusFilter =
+    Boolean(retailLocation) &&
+    (options.stockStatus === "OUT_OF_STOCK" ||
+      options.stockStatus === "IN_STOCK" ||
+      options.stockStatus === "LOW_STOCK");
+
+  // Stock status filter (legacy DB query only when multi-location retail is not active)
+  if (!useRetailStockStatusFilter) {
+    if (options.stockStatus === "OUT_OF_STOCK") {
+      query.currentStock = { $lte: 0 };
+    } else if (options.stockStatus === "IN_STOCK") {
+      query.currentStock = { $gt: 0 };
+    } else if (options.stockStatus === "LOW_STOCK") {
+      query.$expr = {
+        $and: [
+          { $gt: ["$currentStock", 0] },
+          { $lte: ["$currentStock", { $ifNull: ["$minStockThreshold", 10] }] },
+        ],
+      };
+    }
   }
 
-  const [products, total] = await Promise.all([
-    Product.find(query)
+  let products: any[];
+  let total: number;
+  let retailSnapshot: { productQtyMap: Map<string, number>; batchQtyMap: Map<string, number> } | null = null;
+
+  if (useRetailStockStatusFilter && retailLocation) {
+    const allMatching = await Product.find(query)
       .populate("categoryId", "name slug status")
       .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
-    Product.countDocuments(query),
-  ]);
+      .lean();
+    retailSnapshot = await getRetailStockSnapshot(
+      retailLocation._id,
+      allMatching.map((p: any) => p._id.toString())
+    );
+    const filtered = allMatching.filter((p: any) => {
+      const qty = retailSnapshot!.productQtyMap.get(p._id.toString()) ?? 0;
+      const threshold = p.minStockThreshold ?? 10;
+      if (options.stockStatus === "OUT_OF_STOCK") return qty <= 0;
+      if (options.stockStatus === "LOW_STOCK") return qty > 0 && qty <= threshold;
+      return qty > 0;
+    });
+    total = filtered.length;
+    products = filtered.slice(skip, skip + limit);
+  } else {
+    const [fetchedProducts, fetchedTotal] = await Promise.all([
+      Product.find(query)
+        .populate("categoryId", "name slug status")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Product.countDocuments(query),
+    ]);
+    products = fetchedProducts;
+    total = fetchedTotal;
+    retailSnapshot = retailLocation
+      ? await getRetailStockSnapshot(
+          retailLocation._id,
+          products.map((p: any) => p._id.toString())
+        )
+      : null;
+  }
 
   const batchesByProduct: Record<string, any[]> = {};
   if (options.includeBatches && products.length > 0) {
@@ -100,15 +152,21 @@ export async function listProducts(options: {
       .lean();
 
     for (const b of batches) {
+      const bid = (b._id as any).toString();
+      const effectiveBatchQty = retailSnapshot
+        ? retailSnapshot.batchQtyMap.get(bid) ?? 0
+        : b.quantity;
+      if (retailSnapshot && effectiveBatchQty <= 0) continue;
+
       const pid = (b.productId as any).toString();
       if (!batchesByProduct[pid]) {
         batchesByProduct[pid] = [];
       }
       batchesByProduct[pid].push({
-        _id: (b._id as any).toString(),
+        _id: bid,
         batchNumber: b.batchNumber,
         expiryDate: b.expiryDate ? new Date(b.expiryDate).toISOString() : undefined,
-        quantity: b.quantity,
+        quantity: effectiveBatchQty,
         purchasePrice: b.purchasePrice,
         status: b.status,
       });
@@ -116,11 +174,15 @@ export async function listProducts(options: {
   }
 
   const items = products.map((prod: any) => {
+    const pid = prod._id.toString();
+    const effectiveStock = retailSnapshot
+      ? retailSnapshot.productQtyMap.get(pid) ?? 0
+      : prod.currentStock || 0;
     const { margin, marginPercent } = calculateMargin(prod.purchasePrice, prod.sellingPrice);
-    const stockStatus = getStockStatus(prod.currentStock || 0, prod.minStockThreshold || 10);
+    const stockStatus = getStockStatus(effectiveStock, prod.minStockThreshold || 10);
 
     return {
-      _id: prod._id.toString(),
+      _id: pid,
       name: prod.name,
       sku: prod.sku,
       barcode: prod.barcode,
@@ -138,9 +200,9 @@ export async function listProducts(options: {
       unitConversion: prod.unitConversion,
       minStockThreshold: prod.minStockThreshold,
       status: prod.status,
-      currentStock: prod.currentStock || 0,
+      currentStock: effectiveStock,
       stockStatus,
-      batches: batchesByProduct[prod._id.toString()] || [],
+      batches: batchesByProduct[pid] || [],
       createdAt: prod.createdAt ? new Date(prod.createdAt).toISOString() : new Date().toISOString(),
       updatedAt: prod.updatedAt ? new Date(prod.updatedAt).toISOString() : new Date().toISOString(),
     };
@@ -167,8 +229,17 @@ export async function getProductById(id: string) {
 
   if (!product) return null;
 
+  const retailLocation = await getRetailLocation();
+  const retailSnapshot = retailLocation
+    ? await getRetailStockSnapshot(retailLocation._id, [id])
+    : null;
+
+  const effectiveStock = retailSnapshot
+    ? retailSnapshot.productQtyMap.get(id) ?? 0
+    : product.currentStock || 0;
+
   const { margin, marginPercent } = calculateMargin(product.purchasePrice, product.sellingPrice);
-  const stockStatus = getStockStatus(product.currentStock || 0, product.minStockThreshold || 10);
+  const stockStatus = getStockStatus(effectiveStock, product.minStockThreshold || 10);
 
   // Fetch batches associated with this product
   const batches = await Batch.find({ productId: id })
@@ -194,7 +265,7 @@ export async function getProductById(id: string) {
     unitConversion: product.unitConversion,
     minStockThreshold: product.minStockThreshold,
     status: product.status,
-    currentStock: product.currentStock || 0,
+    currentStock: effectiveStock,
     stockStatus,
     batches: batches.map((b) => ({
       _id: b._id.toString(),
@@ -202,7 +273,9 @@ export async function getProductById(id: string) {
       batchNumber: b.batchNumber,
       manufacturingDate: b.manufacturingDate ? new Date(b.manufacturingDate).toISOString() : undefined,
       expiryDate: b.expiryDate ? new Date(b.expiryDate).toISOString() : undefined,
-      quantity: b.quantity,
+      quantity: retailSnapshot
+        ? retailSnapshot.batchQtyMap.get(b._id.toString()) ?? 0
+        : b.quantity,
       purchasePrice: b.purchasePrice,
       status: b.status,
       createdAt: b.createdAt.toISOString(),
@@ -417,9 +490,30 @@ export async function listBatchesForProduct(productId: string) {
   }
   await connectDB();
 
-  const batches = await Batch.find({ productId })
-    .sort({ expiryDate: 1, createdAt: -1 })
-    .lean();
+  const [batches, retailLocation] = await Promise.all([
+    Batch.find({ productId }).sort({ expiryDate: 1, createdAt: -1 }).lean(),
+    getRetailLocation(),
+  ]);
+
+  if (retailLocation) {
+    const retailSnapshot = await getRetailStockSnapshot(retailLocation._id, [productId]);
+    return batches
+      .map((b) => {
+        const retailQty = retailSnapshot.batchQtyMap.get(b._id.toString()) ?? 0;
+        return {
+          _id: b._id.toString(),
+          productId: b.productId.toString(),
+          batchNumber: b.batchNumber,
+          manufacturingDate: b.manufacturingDate ? new Date(b.manufacturingDate).toISOString() : undefined,
+          expiryDate: b.expiryDate ? new Date(b.expiryDate).toISOString() : undefined,
+          quantity: retailQty,
+          purchasePrice: b.purchasePrice,
+          status: b.status,
+          createdAt: b.createdAt.toISOString(),
+        };
+      })
+      .filter((b) => b.quantity > 0);
+  }
 
   return batches.map((b) => ({
     _id: b._id.toString(),

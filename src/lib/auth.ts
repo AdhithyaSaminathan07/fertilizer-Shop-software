@@ -258,10 +258,11 @@ export async function logAuditEvent(params: {
   targetUserName?: string;
   details?: Record<string, unknown>;
   ipAddress?: string;
+  session?: mongoose.ClientSession;
 }): Promise<void> {
   try {
     await connectDB();
-    await AuditLog.create({
+    const payload = {
       action: params.action,
       userId: params.userId ? new mongoose.Types.ObjectId(params.userId) : undefined,
       userName: params.userName,
@@ -270,9 +271,18 @@ export async function logAuditEvent(params: {
       details: params.details ? sanitizeAuditDetails(params.details) : {},
       ipAddress: params.ipAddress,
       timestamp: new Date(),
-    });
+    };
+    if (params.session) {
+      await AuditLog.create([payload], { session: params.session });
+    } else {
+      await AuditLog.create(payload);
+    }
   } catch (err) {
-    // Audit logging should not crash the main thread, but should log error securely
+    // When part of a MongoDB transaction, propagate errors so the transaction rolls back cleanly.
+    if (params.session) {
+      throw err;
+    }
+    // Non-transactional audit logging should not crash the main thread, but should log error securely.
     console.error("Failed to write audit log:", err instanceof Error ? err.message : "Unknown error");
   }
 }

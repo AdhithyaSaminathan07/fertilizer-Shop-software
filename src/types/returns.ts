@@ -17,6 +17,8 @@ export type PurchaseReturnReason =
 
 export type ReturnItemCondition = "SALEABLE" | "DAMAGED" | "DEFECTIVE" | "OTHER";
 
+export type SalesReturnStockDisposition = "RESTOCK_TO_LOCATION" | "DAMAGED_NOT_RESALABLE";
+
 export type SalesReturnRefundMethod =
   | "CASH"
   | "UPI"
@@ -44,6 +46,18 @@ export interface IReturnStatusHistory {
   changedById: string;
   changedByName: string;
   reason?: string;
+}
+
+export interface IReturnSettlementEntry {
+  amount: number;
+  method: "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE";
+  date: string;
+  reference?: string;
+  notes?: string;
+  idempotencyKey?: string;
+  recordedById: string;
+  recordedByName: string;
+  recordedAt: string;
 }
 
 export interface ISalesReturnItem {
@@ -91,6 +105,18 @@ export interface ISalesReturn {
   refundTotal: number;
   refundMethod: SalesReturnRefundMethod;
   refundReference?: string;
+  stockDisposition?: SalesReturnStockDisposition;
+  destinationLocationId?: string;
+  destinationLocationName?: string;
+  creditAdjustedAmount?: number;
+  pendingRefundAmount?: number;
+  refundSettledAmount?: number;
+  refundSettledAt?: string;
+  refundSettlementMethod?: string;
+  refundSettlementReference?: string;
+  refundSettlementStatus?: "NOT_APPLICABLE" | "PENDING_SETTLEMENT" | "SETTLED";
+  accountingApplied?: boolean;
+  settlementHistory?: IReturnSettlementEntry[];
   status: ReturnStatus;
   statusHistory: IReturnStatusHistory[];
   generalReason?: SalesReturnReason;
@@ -158,6 +184,17 @@ export interface IPurchaseReturn {
   supplierResponse: PurchaseReturnSupplierResponse;
   supplierCreditNoteNumber?: string;
   supplierCreditNoteDate?: string;
+  sourceLocationId?: string;
+  sourceLocationName?: string;
+  payableAdjustedAmount?: number;
+  advanceCreditedAmount?: number;
+  refundReceivedAmount?: number;
+  refundReceivedAt?: string;
+  refundSettlementMethod?: string;
+  refundSettlementReference?: string;
+  settlementStatus?: "SETTLED_BY_PAYABLE" | "PENDING_SUPPLIER_SETTLEMENT" | "SETTLED";
+  accountingApplied?: boolean;
+  settlementHistory?: IReturnSettlementEntry[];
   status: ReturnStatus;
   statusHistory: IReturnStatusHistory[];
   generalReason?: PurchaseReturnReason;
@@ -194,6 +231,8 @@ export interface ICreateSalesReturnInput {
   items: ICreateSalesReturnItemInput[];
   refundMethod: SalesReturnRefundMethod;
   refundReference?: string;
+  stockDisposition?: SalesReturnStockDisposition;
+  destinationLocationId?: string;
   generalReason?: SalesReturnReason;
   remarks?: string;
   submitForApproval?: boolean;
@@ -203,6 +242,8 @@ export interface IUpdateSalesReturnInput {
   items?: ICreateSalesReturnItemInput[];
   refundMethod?: SalesReturnRefundMethod;
   refundReference?: string;
+  stockDisposition?: SalesReturnStockDisposition;
+  destinationLocationId?: string;
   generalReason?: SalesReturnReason;
   remarks?: string;
   submitForApproval?: boolean;
@@ -210,6 +251,7 @@ export interface IUpdateSalesReturnInput {
 
 export interface ICreatePurchaseReturnItemInput {
   productId: string;
+  batchId?: string;
   batchNumber?: string;
   returnQty: number;
   reason: PurchaseReturnReason;
@@ -224,6 +266,7 @@ export interface ICreatePurchaseReturnInput {
   supplierResponse: PurchaseReturnSupplierResponse;
   supplierCreditNoteNumber?: string;
   supplierCreditNoteDate?: string;
+  sourceLocationId?: string;
   generalReason?: PurchaseReturnReason;
   remarks?: string;
   submitForApproval?: boolean;
@@ -234,6 +277,7 @@ export interface IUpdatePurchaseReturnInput {
   supplierResponse?: PurchaseReturnSupplierResponse;
   supplierCreditNoteNumber?: string;
   supplierCreditNoteDate?: string;
+  sourceLocationId?: string;
   generalReason?: PurchaseReturnReason;
   remarks?: string;
   submitForApproval?: boolean;

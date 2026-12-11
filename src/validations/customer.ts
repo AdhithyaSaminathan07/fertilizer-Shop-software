@@ -75,6 +75,7 @@ export const customerQuerySchema = z.object({
   search: z.string().optional(),
   status: z.enum(["ACTIVE", "INACTIVE", "ALL"]).optional().default("ALL"),
   hasCredit: z.coerce.boolean().optional(),
+  balanceStatus: z.enum(["ALL", "OUTSTANDING", "PAID"]).optional().default("ALL"),
   page: z.coerce.number().min(1).default(1),
   limit: z.coerce.number().min(1).max(100).default(20),
 });
@@ -107,6 +108,23 @@ export const customerRepaymentSchema = z.object({
       })
     )
     .optional(),
+  notes: z.string().max(1000).trim().optional().or(z.literal("")),
+  idempotencyKey: z.string().trim().max(100).optional().or(z.literal("")),
+});
+
+export const customerAdvanceSchema = z.object({
+  customerId: z
+    .string()
+    .trim()
+    .refine((val) => OBJECT_ID_REGEX.test(val), {
+      message: "Invalid customer ID",
+    }),
+  amount: z
+    .number()
+    .gt(0, "Advance deposit amount must be greater than zero"),
+  paymentMethod: z.enum(["CASH", "UPI", "BANK_TRANSFER"]),
+  paymentDate: z.string().optional(),
+  transactionReference: z.string().max(100).trim().optional().or(z.literal("")),
   notes: z.string().max(1000).trim().optional().or(z.literal("")),
   idempotencyKey: z.string().trim().max(100).optional().or(z.literal("")),
 });

@@ -38,6 +38,12 @@ export interface IPurchaseItemBatch {
   quantity: number;
 }
 
+export interface IPurchaseDestinationAllocation {
+  destinationLocationId: string;
+  destinationLocationName?: string;
+  quantity: number;
+}
+
 export interface IPurchaseItem {
   id?: string;
   _id?: string;
@@ -54,6 +60,11 @@ export interface IPurchaseItem {
   taxAmount: number;
   lineTotal: number;
   recognizedValue: number; // Cumulative recognized value for received quantity
+  preferredDestinationLocationId?: string;
+  preferredDestinationLocationName?: string;
+  convertedToTrackedStockAt?: string | Date;
+  conversionAdjustmentNumber?: string;
+  conversionNotes?: string;
   batches?: IPurchaseItemBatch[];
 }
 
@@ -63,6 +74,11 @@ export interface IPurchaseReceiptItem {
   productName?: string;
   receivedQty: number;
   recognizedValue: number;
+  destinationLocationId?: string;
+  destinationLocationName?: string;
+  destinationAllocations?: IPurchaseDestinationAllocation[];
+  convertedToTrackedStockAt?: string | Date;
+  conversionAdjustmentNumber?: string;
   batches: IPurchaseItemBatch[];
 }
 
@@ -71,9 +87,13 @@ export interface IPurchaseReceipt {
   receiptDate: string | Date;
   receivedById: string;
   receivedByName: string;
+  destinationLocationId?: string;
+  destinationLocationName?: string;
   items: IPurchaseReceiptItem[];
   totalRecognizedValue: number;
   notes?: string;
+  idempotencyKey?: string;
+  payloadHash?: string;
 }
 
 export interface IPurchaseAmendment {
@@ -118,6 +138,8 @@ export interface IPurchase {
   outstandingAmount: number; // Math.max(0, recognizedInvoiceValue - amountPaid)
   paymentStatus: PurchasePaymentStatus;
   status: PurchaseStatus;
+  preferredDestinationLocationId?: string;
+  preferredDestinationLocationName?: string;
   advanceAdjustments?: IPurchaseAdvanceAdjustment[];
   receipts?: IPurchaseReceipt[];
   amendments: IPurchaseAmendment[];

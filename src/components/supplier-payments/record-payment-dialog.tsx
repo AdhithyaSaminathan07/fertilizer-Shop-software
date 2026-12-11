@@ -13,6 +13,7 @@ import {
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useToast } from "@/components/ui/toast";
 import type { SupplierPaymentMethod } from "@/types/supplier-payment";
 
 interface RecordPaymentDialogProps {
@@ -75,6 +76,7 @@ function RecordPaymentForm({
   onClose: () => void;
   onSuccess: () => void;
 }) {
+  const toast = useToast();
   const [paymentDate, setPaymentDate] = useState(() =>
     new Date().toISOString().split("T")[0]
   );
@@ -273,10 +275,13 @@ function RecordPaymentForm({
         throw new Error(data.error || data.message || "Failed to record supplier payment");
       }
 
+      toast.success(`Supplier payment recorded for ${supplierName}.`);
       onClose();
       onSuccess();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to record supplier payment");
+      const msg = err instanceof Error ? err.message : "Failed to record supplier payment";
+      setErrorMessage(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }

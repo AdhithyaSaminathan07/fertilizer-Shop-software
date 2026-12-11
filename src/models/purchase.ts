@@ -26,6 +26,8 @@ export interface IPurchaseDocument extends Document {
   amountPaid: number;
   paymentMethod?: string;
   paymentReference?: string;
+  preferredDestinationLocationId?: mongoose.Types.ObjectId;
+  preferredDestinationLocationName?: string;
   outstandingAmount: number;
   paymentStatus: PurchasePaymentStatus;
   status: PurchaseStatus;
@@ -146,6 +148,15 @@ const PurchaseItemSchema = new Schema(
       default: 0,
       min: [0, "Recognized value cannot be negative"],
     },
+    preferredDestinationLocationId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockLocation",
+      required: false,
+    },
+    preferredDestinationLocationName: { type: String },
+    convertedToTrackedStockAt: { type: Date },
+    conversionAdjustmentNumber: { type: String },
+    conversionNotes: { type: String },
     batches: [PurchaseItemBatchSchema],
   },
   {
@@ -159,6 +170,15 @@ const PurchaseItemSchema = new Schema(
   }
 );
 
+const DestinationAllocationSchema = new Schema(
+  {
+    destinationLocationId: { type: Schema.Types.ObjectId, ref: "StockLocation", required: true },
+    destinationLocationName: { type: String },
+    quantity: { type: Number, required: true, min: 0.001 },
+  },
+  { _id: false }
+);
+
 const PurchaseReceiptItemSchema = new Schema(
   {
     productId: { type: Schema.Types.ObjectId, ref: "Product", required: false },
@@ -166,6 +186,11 @@ const PurchaseReceiptItemSchema = new Schema(
     productName: { type: String },
     receivedQty: { type: Number, required: true },
     recognizedValue: { type: Number, required: true },
+    destinationLocationId: { type: Schema.Types.ObjectId, ref: "StockLocation", required: false },
+    destinationLocationName: { type: String },
+    destinationAllocations: [DestinationAllocationSchema],
+    convertedToTrackedStockAt: { type: Date },
+    conversionAdjustmentNumber: { type: String },
     batches: [PurchaseItemBatchSchema],
   },
   { _id: false }
@@ -179,7 +204,11 @@ const PurchaseReceiptSchema = new Schema(
     receivedByName: { type: String, required: true },
     items: [PurchaseReceiptItemSchema],
     totalRecognizedValue: { type: Number, required: true },
+    destinationLocationId: { type: Schema.Types.ObjectId, ref: "StockLocation", required: false },
+    destinationLocationName: { type: String },
     notes: String,
+    idempotencyKey: { type: String, trim: true },
+    payloadHash: { type: String },
   },
   { _id: false }
 );
@@ -312,6 +341,12 @@ const PurchaseSchema = new Schema<IPurchaseDocument>(
       maxlength: 100,
       required: false,
     },
+    preferredDestinationLocationId: {
+      type: Schema.Types.ObjectId,
+      ref: "StockLocation",
+      required: false,
+    },
+    preferredDestinationLocationName: { type: String },
     outstandingAmount: {
       type: Number,
       default: 0,

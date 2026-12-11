@@ -24,22 +24,20 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }
 
   const { searchParams } = new URL(request.url);
-  const search = searchParams.get("search") || undefined;
-  const status = searchParams.get("status") || undefined;
-  const startDate = searchParams.get("startDate") || undefined;
-  const endDate = searchParams.get("endDate") || undefined;
-  const page = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : 1;
-  const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : 20;
+  const parsedQuery = returnsFilterQuerySchema.safeParse({
+    search: searchParams.get("search") || undefined,
+    status: searchParams.get("status") || undefined,
+    startDate: searchParams.get("startDate") || undefined,
+    endDate: searchParams.get("endDate") || undefined,
+    page: searchParams.get("page") ? Number(searchParams.get("page")) : 1,
+    limit: searchParams.get("limit") ? Number(searchParams.get("limit")) : 20,
+  });
+  if (!parsedQuery.success) {
+    return errorResponse(parsedQuery.error.issues.map((i) => i.message).join(", "), HTTP_STATUS.BAD_REQUEST);
+  }
 
   try {
-    const result = await getSalesReturns({
-      search,
-      status,
-      startDate,
-      endDate,
-      page,
-      limit,
-    });
+    const result = await getSalesReturns(parsedQuery.data);
     return successResponse(result);
   } catch (err) {
     return errorResponse(

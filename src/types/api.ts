@@ -16,9 +16,15 @@ export type DatabaseConnectionStatus =
 export interface HealthCheckData {
   status: "healthy" | "degraded";
   environment: string;
+  nodeEnv?: string;
   database: {
     status: DatabaseConnectionStatus;
     connected: boolean;
+    name?: string;
+    transactionsSupported?: boolean;
+    topology?: "replica_set" | "sharded" | "standalone" | "unknown";
+    replicaSetName?: string;
+    transactionDiagnostic?: string;
   };
   uptime: number;
 }

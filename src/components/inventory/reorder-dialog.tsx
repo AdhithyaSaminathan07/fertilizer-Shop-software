@@ -4,6 +4,7 @@ import * as React from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 
 interface ReorderDialogProps {
   open: boolean;
@@ -29,6 +30,7 @@ function ReorderDialogContent({
   onClose: () => void;
   onSuccess: () => void;
 }) {
+  const toast = useToast();
   const [minThreshold, setMinThreshold] = React.useState(String(product.minStockThreshold || 0));
   const [preferredQty, setPreferredQty] = React.useState(
     product.preferredReorderQty !== undefined ? String(product.preferredReorderQty) : ""
@@ -72,9 +74,12 @@ function ReorderDialogContent({
         throw new Error(data.error?.message || data.message || "Failed to update reorder settings");
       }
 
+      toast.success(`Reorder settings updated for ${product.name}.`);
       onSuccess();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update reorder settings");
+      const msg = err instanceof Error ? err.message : "Failed to update reorder settings";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

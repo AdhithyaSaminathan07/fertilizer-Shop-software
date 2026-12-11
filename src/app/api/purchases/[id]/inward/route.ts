@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser, hasPermission } from "@/lib/auth";
 import { errorResponse, successResponse } from "@/lib/api-response";
@@ -25,6 +26,9 @@ export async function POST(
   }
 
   const { id } = await params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return errorResponse("Invalid purchase order ID", HTTP_STATUS.BAD_REQUEST);
+  }
   const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
 
   let body: unknown;

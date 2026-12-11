@@ -1,11 +1,18 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
 import { connectDB } from "@/lib/db";
+import { getNextFormattedNumber, getYearMonthPrefix } from "@/lib/counter";
 import { Purchase, type IPurchaseDocument } from "@/models/purchase";
 import { Supplier } from "@/models/supplier";
 import { Product } from "@/models/product";
 import { Category } from "@/models/category";
-import { Batch } from "@/models/batch";
+import { Batch, IBatchDocument } from "@/models/batch";
+import { StockLocation } from "@/models/stock-location";
+import {
+  adjustLocationStock,
+  getRetailLocation,
+  isMultiLocationConfigured,
+} from "@/services/warehouse-stock.service";
 import { SupplierPayment } from "@/models/supplier-payment";
 import {
   absorbSupplierAdvanceWithProvenance,
@@ -145,25 +152,22 @@ export async function resolveActiveCategoryId(
  * Generates sequential collision-proof purchase bill number (PUR-YYYYMM-XXXX)
  */
 export async function generatePurchaseNumber(): Promise<string> {
-  const now = new Date();
-  const yearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const prefix = `PUR-${yearMonth}-`;
-
-  const lastPurchase = await Purchase.findOne(
-    { purchaseNumber: { $regex: `^${prefix}` } },
-    { purchaseNumber: 1 }
-  ).sort({ purchaseNumber: -1 });
-
-  let seq = 1;
-  if (lastPurchase && lastPurchase.purchaseNumber) {
-    const parts = lastPurchase.purchaseNumber.split("-");
-    const lastSeq = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(lastSeq)) {
-      seq = lastSeq + 1;
-    }
-  }
-
-  return `${prefix}${String(seq).padStart(4, "0")}`;
+  const prefix = getYearMonthPrefix("PUR");
+  return getNextFormattedNumber({
+    prefix,
+    findMaxExistingSeq: async () => {
+      const lastPurchase = await Purchase.findOne(
+        { purchaseNumber: { $regex: `^${prefix}` } },
+        { purchaseNumber: 1 }
+      )
+        .sort({ purchaseNumber: -1 })
+        .lean();
+      if (!lastPurchase?.purchaseNumber) return 0;
+      const parts = lastPurchase.purchaseNumber.split("-");
+      const lastSeq = parseInt(parts[parts.length - 1], 10);
+      return isNaN(lastSeq) ? 0 : lastSeq;
+    },
+  });
 }
 
 /**
@@ -215,12 +219,20 @@ export async function listPurchases(params: PurchaseFilterParams): Promise<{
   if (params.startDate || params.endDate) {
     query.purchaseDate = {};
     if (params.startDate) {
-      query.purchaseDate.$gte = new Date(params.startDate);
+      const s = params.startDate.trim();
+      query.purchaseDate.$gte = /^\d{4}-\d{2}-\d{2}$/.test(s)
+        ? new Date(`${s}T00:00:00.000+05:30`)
+        : new Date(s);
     }
     if (params.endDate) {
-      const end = new Date(params.endDate);
-      end.setHours(23, 59, 59, 999);
-      query.purchaseDate.$lte = end;
+      const e = params.endDate.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(e)) {
+        query.purchaseDate.$lte = new Date(`${e}T23:59:59.999+05:30`);
+      } else {
+        const end = new Date(e);
+        end.setHours(23, 59, 59, 999);
+        query.purchaseDate.$lte = end;
+      }
     }
   }
 
@@ -236,6 +248,7 @@ export async function listPurchases(params: PurchaseFilterParams): Promise<{
     Purchase.find(query).sort(sortOptions).skip(skip).limit(limit).lean(),
     Purchase.countDocuments(query),
     Purchase.aggregate([
+      { $match: query },
       {
         $group: {
           _id: null,
@@ -484,6 +497,12 @@ export async function createPurchase(
       };
     }
 
+    // Validate and capture preferred destination (if provided) only for stock-tracked items
+    let itemPrefLoc: any = null;
+    if (itemInput.destinationLocationId && (!itemInput.isManualProduct || itemInput.saveToCatalogue)) {
+      itemPrefLoc = await validateActiveDestinationLocation(itemInput.destinationLocationId);
+    }
+
     items.push({
       productId,
       isManualProduct: Boolean(itemInput.isManualProduct),
@@ -498,6 +517,10 @@ export async function createPurchase(
       taxAmount: calc.tax,
       lineTotal: calc.lineTotal,
       recognizedValue: 0,
+      preferredDestinationLocationId: itemPrefLoc?._id,
+      preferredDestinationLocationName: itemPrefLoc?.name,
+      destinationLocationId: itemInput.destinationLocationId || undefined,
+      destinationSplits: itemInput.destinationSplits || undefined,
       batches: itemInput.batches || [],
     });
 
@@ -528,6 +551,7 @@ export async function createPurchase(
         amountPaid,
         paymentMethod: input.paymentMethod || undefined,
         paymentReference: input.paymentReference?.trim() || undefined,
+        destinationLocationId: input.destinationLocationId || undefined,
         notes: input.notes?.trim(),
       },
       actor
@@ -536,6 +560,10 @@ export async function createPurchase(
 
   // Normal Purchase Bill Entry (Pending Receipt / Draft)
   const initialStatus: PurchaseStatus = input.status === "DRAFT" ? "DRAFT" : "PENDING_RECEIPT";
+  let purchasePrefLoc: any = null;
+  if (input.destinationLocationId) {
+    purchasePrefLoc = await validateActiveDestinationLocation(input.destinationLocationId);
+  }
 
   const purchase = new Purchase({
     purchaseNumber,
@@ -554,6 +582,8 @@ export async function createPurchase(
     amountPaid,
     paymentMethod: input.paymentMethod || undefined,
     paymentReference: input.paymentReference?.trim() || undefined,
+    preferredDestinationLocationId: purchasePrefLoc?._id,
+    preferredDestinationLocationName: purchasePrefLoc?.name,
     outstandingAmount: 0, // Zero financial liability recognized until goods are inwarded!
     paymentStatus: amountPaid > 0 ? "PARTIALLY_PAID" : "UNPAID",
     status: initialStatus,
@@ -563,25 +593,248 @@ export async function createPurchase(
     createdById: new mongoose.Types.ObjectId(actor.id),
   });
 
-  await purchase.save();
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      await purchase.save({ session });
 
-  await logAuditEvent({
-    action: "PURCHASE_CREATED" as any,
-    userId: actor.id,
-    userName: actor.name,
-    ipAddress: actor.ip,
-    details: {
-      purchaseId: purchase._id.toString(),
-      purchaseNumber: purchase.purchaseNumber,
-      supplierId: supplier._id.toString(),
-      supplierName: supplier.name,
-      grandTotal,
-      amountPaid,
-      status: initialStatus,
-    },
-  });
+      await logAuditEvent({
+        action: "PURCHASE_CREATED" as any,
+        userId: actor.id,
+        userName: actor.name,
+        ipAddress: actor.ip,
+        details: {
+          purchaseId: purchase._id.toString(),
+          purchaseNumber: purchase.purchaseNumber,
+          supplierId: supplier._id.toString(),
+          supplierName: supplier.name,
+          grandTotal,
+          amountPaid,
+          status: initialStatus,
+        },
+        session,
+      });
+    });
+  } finally {
+    await session.endSession();
+  }
 
   return getPurchaseById(purchase._id.toString());
+}
+
+/**
+ * Computes a deterministic SHA-256 hash of an inward confirmation payload for idempotency verification
+ */
+function computeInwardPayloadHash(input: ConfirmInwardInput): string {
+  const canonical = {
+    notes: (input.notes || "").trim(),
+    destinationLocationId: input.destinationLocationId || "",
+    items: (input.items || []).map((it) => ({
+      itemId: it.itemId || "",
+      productId: it.productId || "",
+      receivedQty: round2(it.receivedQty),
+      destinationLocationId: it.destinationLocationId || "",
+      destinationSplits: (it.destinationSplits || []).map((s) => ({
+        destinationLocationId: s.destinationLocationId,
+        quantity: round2(s.quantity),
+      })),
+      batches: (it.batches || []).map((b) => ({
+        batchNumber: b.batchNumber.toUpperCase().trim(),
+        manufacturingDate: b.manufacturingDate ? new Date(b.manufacturingDate).toISOString() : "",
+        expiryDate: b.expiryDate ? new Date(b.expiryDate).toISOString() : "",
+        quantity: round2(b.quantity),
+      })),
+    })),
+  };
+  return crypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+async function validateActiveDestinationLocation(
+  locationId: string,
+  session?: mongoose.ClientSession
+) {
+  if (!mongoose.Types.ObjectId.isValid(locationId)) {
+    throw new Error("Invalid destination location ID.");
+  }
+  const loc = await StockLocation.findById(locationId).session(session || null);
+  if (!loc || loc.status !== "ACTIVE") {
+    throw new Error("Selected destination location is missing or inactive.");
+  }
+  if (loc.type !== "RETAIL" && loc.type !== "WAREHOUSE") {
+    throw new Error("Selected location has an invalid type for stock inward.");
+  }
+  return loc;
+}
+
+async function resolveDestinationAllocations(params: {
+  expectedQty: number;
+  itemSplits?: Array<{ destinationLocationId: string; quantity: number }>;
+  itemLocationId?: string;
+  defaultLocationId?: string;
+  multiLoc: boolean;
+  session: mongoose.ClientSession;
+}): Promise<Array<{ loc: any; quantity: number }>> {
+  if (!params.multiLoc) return [];
+
+  if (params.itemSplits && params.itemSplits.length > 0) {
+    let splitSum = 0;
+    const resolved: Array<{ loc: any; quantity: number }> = [];
+    for (const split of params.itemSplits) {
+      const qty = round2(split.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error("Each split destination quantity must be greater than zero.");
+      }
+      const loc = await validateActiveDestinationLocation(
+        split.destinationLocationId,
+        params.session
+      );
+      resolved.push({ loc, quantity: qty });
+      splitSum = round2(splitSum + qty);
+    }
+    if (Math.abs(splitSum - round2(params.expectedQty)) > 0.001) {
+      throw new Error(
+        `Sum of split destination quantities (${splitSum}) must equal received quantity (${round2(
+          params.expectedQty
+        )}).`
+      );
+    }
+    return resolved;
+  }
+
+  const singleId = params.itemLocationId || params.defaultLocationId;
+  if (!singleId) {
+    throw new Error(
+      "An active destination (Retail Inventory or Warehouse) is required for stock inward."
+    );
+  }
+  const singleLoc = await validateActiveDestinationLocation(singleId, params.session);
+  return [{ loc: singleLoc, quantity: round2(params.expectedQty) }];
+}
+
+async function applyBatchesAcrossAllocations(params: {
+  productId: mongoose.Types.ObjectId | string;
+  batches: Array<{
+    batchNumber: string;
+    manufacturingDate?: string | Date;
+    expiryDate?: string | Date;
+    quantity: number;
+  }>;
+  allocations: Array<{ loc: any; quantity: number }>;
+  unitPurchasePrice: number;
+  unit: string;
+  session: mongoose.ClientSession;
+}) {
+  // Distribute batch quantities sequentially across destination allocations
+  const batchQueues = params.batches.map((b) => ({
+    ...b,
+    remaining: round2(b.quantity),
+  }));
+
+  for (const alloc of params.allocations) {
+    let need = round2(alloc.quantity);
+    for (const bq of batchQueues) {
+      if (need <= 0.0001) break;
+      if (bq.remaining <= 0.0001) continue;
+      const take = round2(Math.min(need, bq.remaining));
+      const batch = await upsertPurchaseBatch(
+        params.productId,
+        {
+          batchNumber: bq.batchNumber,
+          manufacturingDate: bq.manufacturingDate,
+          expiryDate: bq.expiryDate,
+          quantity: take,
+        },
+        params.unitPurchasePrice,
+        params.session,
+        true
+      );
+      await adjustLocationStock({
+        locationId: alloc.loc._id,
+        productId: params.productId,
+        batchId: batch._id,
+        deltaAvailable: take,
+        unit: params.unit,
+        session: params.session,
+      });
+      bq.remaining = round2(bq.remaining - take);
+      need = round2(need - take);
+    }
+  }
+}
+
+/**
+ * Shared atomic batch upsert helper for purchase inward (immediate & subsequent).
+ * Reactivates DEPLETED batches when valid stock is added, and never reactivates expired batches.
+ */
+async function upsertPurchaseBatch(
+  productId: mongoose.Types.ObjectId | string,
+  b: {
+    batchNumber: string;
+    manufacturingDate?: string | Date;
+    expiryDate?: string | Date;
+    quantity: number;
+  },
+  unitPurchasePrice: number,
+  session: mongoose.ClientSession,
+  skipQuantityIncrement = false
+): Promise<IBatchDocument> {
+  const normalizedBatchNumber = b.batchNumber.toUpperCase().trim();
+  const now = new Date();
+  const existingBatch = await Batch.findOne({
+    productId,
+    batchNumber: normalizedBatchNumber,
+  }).session(session);
+
+  if (existingBatch) {
+    if (
+      existingBatch.status === "EXPIRED" ||
+      (existingBatch.expiryDate && new Date(existingBatch.expiryDate) < now)
+    ) {
+      throw new Error(
+        `Cannot inward stock into expired batch '${normalizedBatchNumber}'. Please use a new batch number.`
+      );
+    }
+
+    if (
+      b.expiryDate &&
+      existingBatch.expiryDate &&
+      new Date(b.expiryDate).toISOString() !== new Date(existingBatch.expiryDate).toISOString()
+    ) {
+      throw new Error(
+        `Conflicting expiry date for existing batch '${normalizedBatchNumber}'. Existing: ${existingBatch.expiryDate.toISOString()}, Provided: ${new Date(
+          b.expiryDate
+        ).toISOString()}`
+      );
+    }
+
+    if (!skipQuantityIncrement) {
+      existingBatch.quantity = round2(existingBatch.quantity + b.quantity);
+    }
+    if (existingBatch.status === "DEPLETED") {
+      existingBatch.status = "ACTIVE";
+    }
+    await existingBatch.save({ session });
+    return existingBatch;
+  } else {
+    const parsedExpiry = b.expiryDate ? new Date(b.expiryDate) : undefined;
+    const isAlreadyExpired = parsedExpiry ? parsedExpiry < now : false;
+
+    const [createdBatch] = await Batch.create(
+      [
+        {
+          productId,
+          batchNumber: normalizedBatchNumber,
+          manufacturingDate: b.manufacturingDate ? new Date(b.manufacturingDate) : undefined,
+          expiryDate: parsedExpiry,
+          quantity: skipQuantityIncrement ? 0 : round2(b.quantity),
+          purchasePrice: unitPurchasePrice,
+          status: isAlreadyExpired ? "EXPIRED" : "ACTIVE",
+        },
+      ],
+      { session }
+    );
+    return createdBatch;
+  }
 }
 
 /**
@@ -603,6 +856,7 @@ async function createAndInwardPurchaseAtomic(
     amountPaid: number;
     paymentMethod?: string;
     paymentReference?: string;
+    destinationLocationId?: string;
     notes?: string;
   },
   actor: ActorContext
@@ -615,6 +869,11 @@ async function createAndInwardPurchaseAtomic(
     await session.withTransaction(async () => {
       const receiptItems: any[] = [];
       let totalReceivedQty = 0;
+
+      const multiLoc = await isMultiLocationConfigured(session);
+      if (multiLoc && params.destinationLocationId) {
+        await validateActiveDestinationLocation(params.destinationLocationId, session);
+      }
 
       for (const item of params.items) {
         item.receivedQty = item.orderedQty;
@@ -658,17 +917,25 @@ async function createAndInwardPurchaseAtomic(
           }
         }
 
+        // Prevent inwarding purchase-only items without a catalogue product into physical stock
+        if (!item.productId && (multiLoc || item.destinationLocationId || (item.destinationSplits && item.destinationSplits.length > 0))) {
+          throw new Error(
+            `Purchase-only item '${item.productSnapshot?.name}' cannot be received into Warehouse or Retail stock. Enable 'Save to Catalogue' or select an existing catalogue product.`
+          );
+        }
+
+        const allocations = await resolveDestinationAllocations({
+          expectedQty: item.orderedQty,
+          itemSplits: item.destinationSplits,
+          itemLocationId: item.destinationLocationId,
+          defaultLocationId: params.destinationLocationId,
+          multiLoc,
+          session,
+        });
+
         // Process inventory stock & batches if item has a catalogue productId
         let itemBatches: any[] = [];
         if (item.productId) {
-          // 1. Atomic Product stock increment
-          await Product.findByIdAndUpdate(
-            item.productId,
-            { $inc: { currentStock: item.orderedQty } },
-            { session }
-          );
-
-          // 2. Atomic Batch processing
           itemBatches =
             item.batches && item.batches.length > 0
               ? item.batches
@@ -681,44 +948,26 @@ async function createAndInwardPurchaseAtomic(
                   },
                 ];
 
-          for (const b of itemBatches) {
-            const existingBatch = await Batch.findOne({
+          if (multiLoc && allocations.length > 0) {
+            await applyBatchesAcrossAllocations({
               productId: item.productId,
-              batchNumber: b.batchNumber.toUpperCase().trim(),
-            }).session(session);
+              batches: itemBatches,
+              allocations,
+              unitPurchasePrice: item.unitPurchasePrice,
+              unit: item.unit,
+              session,
+            });
+          } else {
+            // 1. Atomic Product stock increment (legacy pre-migration fallback)
+            await Product.findByIdAndUpdate(
+              item.productId,
+              { $inc: { currentStock: item.orderedQty } },
+              { session }
+            );
 
-            if (existingBatch) {
-              if (
-                b.expiryDate &&
-                existingBatch.expiryDate &&
-                new Date(b.expiryDate).toISOString() !==
-                  new Date(existingBatch.expiryDate).toISOString()
-              ) {
-                throw new Error(
-                  `Conflicting expiry date for existing batch '${b.batchNumber}'. Existing: ${existingBatch.expiryDate.toISOString()}, Provided: ${new Date(
-                    b.expiryDate
-                  ).toISOString()}`
-                );
-              }
-              existingBatch.quantity += b.quantity;
-              await existingBatch.save({ session });
-            } else {
-              await Batch.create(
-                [
-                  {
-                    productId: item.productId,
-                    batchNumber: b.batchNumber.toUpperCase().trim(),
-                    manufacturingDate: b.manufacturingDate
-                      ? new Date(b.manufacturingDate)
-                      : undefined,
-                    expiryDate: b.expiryDate ? new Date(b.expiryDate) : undefined,
-                    quantity: b.quantity,
-                    purchasePrice: item.unitPurchasePrice,
-                    status: "ACTIVE",
-                  },
-                ],
-                { session }
-              );
+            // 2. Atomic Batch processing
+            for (const b of itemBatches) {
+              await upsertPurchaseBatch(item.productId, b, item.unitPurchasePrice, session);
             }
           }
         } else {
@@ -734,10 +983,23 @@ async function createAndInwardPurchaseAtomic(
                 ];
         }
 
+        const primaryAlloc = allocations[0];
+        const destSummaryName =
+          allocations.length > 1
+            ? allocations.map((a) => `${a.loc.name} (${a.quantity})`).join(", ")
+            : primaryAlloc?.loc?.name;
+
         receiptItems.push({
           productId: item.productId ? item.productId.toString() : undefined,
           productName: item.productSnapshot?.name,
           receivedQty: item.orderedQty,
+          destinationLocationId: primaryAlloc?.loc?._id,
+          destinationLocationName: destSummaryName,
+          destinationAllocations: allocations.map((a) => ({
+            destinationLocationId: a.loc._id,
+            destinationLocationName: a.loc.name,
+            quantity: a.quantity,
+          })),
           recognizedValue: item.lineTotal,
           batches: itemBatches,
         });
@@ -904,6 +1166,10 @@ export async function confirmPurchaseInward(
     throw new Error("Invalid purchase order ID format");
   }
 
+  const trimmedIdempotencyKey = input.idempotencyKey?.trim() || undefined;
+  const payloadHash = trimmedIdempotencyKey ? computeInwardPayloadHash(input) : undefined;
+  let isIdempotentReplay = false;
+
   const session = await mongoose.startSession();
 
   try {
@@ -911,6 +1177,19 @@ export async function confirmPurchaseInward(
       const purchase = await Purchase.findById(id).session(session);
       if (!purchase) {
         throw new Error("Purchase order not found");
+      }
+
+      if (trimmedIdempotencyKey) {
+        const existingReceipt = (purchase.receipts || []).find(
+          (r) => r.idempotencyKey === trimmedIdempotencyKey
+        );
+        if (existingReceipt) {
+          if (existingReceipt.payloadHash && existingReceipt.payloadHash !== payloadHash) {
+            throw new Error("Idempotency key reused with a different inward payload");
+          }
+          isIdempotentReplay = true;
+          return;
+        }
       }
 
       if (purchase.status === "CANCELLED") {
@@ -975,53 +1254,51 @@ export async function confirmPurchaseInward(
           );
         }
 
-        // 1. Increment Product Stock atomically (if catalogue product)
-        if (lineItem.productId) {
-          await Product.findByIdAndUpdate(
-            lineItem.productId,
-            { $inc: { currentStock: inwardItem.receivedQty } },
-            { session }
+        const multiLoc = await isMultiLocationConfigured(session);
+        if (
+          !lineItem.productId &&
+          (multiLoc ||
+            inwardItem.destinationLocationId ||
+            (inwardItem.destinationSplits && inwardItem.destinationSplits.length > 0))
+        ) {
+          throw new Error(
+            `Purchase-only item '${lineItem.productSnapshot?.name}' has no catalogue product and cannot be inwarded into Warehouse or Retail stock.`
           );
+        }
 
-          // 2. Upsert/Increment Batches atomically
-          for (const b of inwardItem.batches) {
-            const existingBatch = await Batch.findOne({
+        if (multiLoc && input.destinationLocationId) {
+          await validateActiveDestinationLocation(input.destinationLocationId, session);
+        }
+
+        const allocations = await resolveDestinationAllocations({
+          expectedQty: inwardItem.receivedQty,
+          itemSplits: inwardItem.destinationSplits,
+          itemLocationId: inwardItem.destinationLocationId,
+          defaultLocationId: input.destinationLocationId,
+          multiLoc,
+          session,
+        });
+
+        // 1. Update Stock & Batches atomically (if catalogue product)
+        if (lineItem.productId) {
+          if (multiLoc && allocations.length > 0) {
+            await applyBatchesAcrossAllocations({
               productId: lineItem.productId,
-              batchNumber: b.batchNumber.toUpperCase().trim(),
-            }).session(session);
+              batches: inwardItem.batches,
+              allocations,
+              unitPurchasePrice: lineItem.unitPurchasePrice,
+              unit: lineItem.unit,
+              session,
+            });
+          } else {
+            await Product.findByIdAndUpdate(
+              lineItem.productId,
+              { $inc: { currentStock: inwardItem.receivedQty } },
+              { session }
+            );
 
-            if (existingBatch) {
-              if (
-                b.expiryDate &&
-                existingBatch.expiryDate &&
-                new Date(b.expiryDate).toISOString() !==
-                  new Date(existingBatch.expiryDate).toISOString()
-              ) {
-                throw new Error(
-                  `Conflicting expiry date for existing batch '${b.batchNumber}'. Existing: ${existingBatch.expiryDate.toISOString()}, Provided: ${new Date(
-                    b.expiryDate
-                  ).toISOString()}`
-                );
-              }
-              existingBatch.quantity += b.quantity;
-              await existingBatch.save({ session });
-            } else {
-              await Batch.create(
-                [
-                  {
-                    productId: lineItem.productId,
-                    batchNumber: b.batchNumber.toUpperCase().trim(),
-                    manufacturingDate: b.manufacturingDate
-                      ? new Date(b.manufacturingDate)
-                      : undefined,
-                    expiryDate: b.expiryDate ? new Date(b.expiryDate) : undefined,
-                    quantity: b.quantity,
-                    purchasePrice: lineItem.unitPurchasePrice,
-                    status: "ACTIVE",
-                  },
-                ],
-                { session }
-              );
+            for (const b of inwardItem.batches) {
+              await upsertPurchaseBatch(lineItem.productId, b, lineItem.unitPurchasePrice, session);
             }
           }
         }
@@ -1033,12 +1310,25 @@ export async function confirmPurchaseInward(
         totalNewlyReceivedQty = round2(totalNewlyReceivedQty + inwardItem.receivedQty);
         totalNewlyRecognizedValue = round2(totalNewlyRecognizedValue + itemRecognizedIncrement);
 
+        const primaryAlloc = allocations[0];
+        const destSummaryName =
+          allocations.length > 1
+            ? allocations.map((a) => `${a.loc.name} (${a.quantity})`).join(", ")
+            : primaryAlloc?.loc?.name;
+
         receiptItems.push({
           productId: lineItem.productId ? lineItem.productId.toString() : undefined,
           itemId: (lineItem as any)._id ? (lineItem as any)._id.toString() : undefined,
           productName: lineItem.productSnapshot?.name,
           receivedQty: inwardItem.receivedQty,
           recognizedValue: itemRecognizedIncrement,
+          destinationLocationId: primaryAlloc?.loc?._id,
+          destinationLocationName: destSummaryName,
+          destinationAllocations: allocations.map((a) => ({
+            destinationLocationId: a.loc._id,
+            destinationLocationName: a.loc.name,
+            quantity: a.quantity,
+          })),
           batches: inwardItem.batches,
         });
       }
@@ -1079,6 +1369,8 @@ export async function confirmPurchaseInward(
         items: receiptItems,
         totalRecognizedValue: totalNewlyRecognizedValue,
         notes: input.notes?.trim(),
+        idempotencyKey: trimmedIdempotencyKey,
+        payloadHash,
       });
 
       purchase.updatedById = new mongoose.Types.ObjectId(actor.id);
@@ -1189,16 +1481,18 @@ export async function confirmPurchaseInward(
     await session.endSession();
   }
 
-  await logAuditEvent({
-    action: "PURCHASE_INWARD_CONFIRMED" as any,
-    userId: actor.id,
-    userName: actor.name,
-    ipAddress: actor.ip,
-    details: {
-      purchaseId: id,
-      itemsCount: input.items.length,
-    },
-  });
+  if (!isIdempotentReplay) {
+    await logAuditEvent({
+      action: "PURCHASE_INWARD_CONFIRMED" as any,
+      userId: actor.id,
+      userName: actor.name,
+      ipAddress: actor.ip,
+      details: {
+        purchaseId: id,
+        itemsCount: input.items.length,
+      },
+    });
+  }
 
   return getPurchaseById(id);
 }
@@ -1213,155 +1507,240 @@ export async function updatePurchaseDraft(
 ): Promise<IPurchase> {
   await connectDB();
 
-  const purchase = await Purchase.findById(id);
-  if (!purchase) {
-    throw new Error("Purchase order not found");
-  }
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const purchase = await Purchase.findById(id).session(session);
+      if (!purchase) {
+        throw new Error("Purchase order not found");
+      }
 
-  if (purchase.status !== "DRAFT") {
-    throw new Error(`Cannot edit purchase in '${purchase.status}' status. Use controlled amendments.`);
-  }
+      const isDraft = purchase.status === "DRAFT";
+      const isUnreceivedPending =
+        purchase.status === "PENDING_RECEIPT" &&
+        (purchase.receivedQty || 0) === 0 &&
+        (purchase.receipts?.length || 0) === 0;
 
-  if (input.supplierInvoiceNumber) {
-    purchase.supplierInvoiceNumber = input.supplierInvoiceNumber.trim();
-  }
-  if (input.supplierInvoiceDate) {
-    purchase.supplierInvoiceDate = new Date(input.supplierInvoiceDate);
-  }
-  if (input.notes !== undefined) {
-    purchase.notes = input.notes.trim() || undefined;
-  }
-  if (input.status) {
-    purchase.status = input.status;
-  }
-  if (input.amountPaid !== undefined) {
-    purchase.amountPaid = round2(input.amountPaid);
-  }
+      if (!isDraft && !isUnreceivedPending) {
+        throw new Error(
+          `Cannot directly edit purchase in '${purchase.status}' status. Use controlled amendments.`
+        );
+      }
 
-  if (input.items && input.items.length > 0) {
-    let subtotal = 0;
-    let totalDiscount = 0;
-    let totalTax = 0;
-    let grandTotal = 0;
-
-    const items: any[] = [];
-
-    for (const itemInput of input.items) {
-      let productId: mongoose.Types.ObjectId | undefined = undefined;
-      let productSnapshot: PurchaseProductSnapshot;
-      let unit: string = "BAGS";
-
-      if (itemInput.isManualProduct) {
-        const manualName = (itemInput.manualProductName || "").trim();
-        const manualBrand = (itemInput.manualBrand || "").trim() || "Generic";
-        const manualUnit = (itemInput.manualUnit || "").trim() || "BAGS";
-        unit = manualUnit;
-
-        productSnapshot = {
-          name: manualName,
-          sku: undefined,
-          brand: manualBrand,
-          primaryUnit: manualUnit,
-          barcode: undefined,
-        };
-
-        if (itemInput.saveToCatalogue) {
-          const duplicate = await findDuplicateCatalogueProduct(manualName, manualBrand);
-          if (duplicate) {
-            productId = duplicate._id as mongoose.Types.ObjectId;
-            productSnapshot.sku = duplicate.sku || undefined;
-            productSnapshot.brand = duplicate.brand;
-            productSnapshot.primaryUnit = duplicate.primaryUnit;
-          } else {
-            const autoSku = await generateAutoSku();
-            const catId = await resolveActiveCategoryId(itemInput.manualCategoryId);
-            const [newProd] = await Product.create([
-              {
-                name: manualName,
-                sku: autoSku,
-                brand: manualBrand,
-                categoryId: catId,
-                primaryUnit: manualUnit as any,
-                purchasePrice: round2(itemInput.unitPurchasePrice),
-                sellingPrice: round2(itemInput.manualSellingPrice || itemInput.unitPurchasePrice),
-                minStockThreshold: 10,
-                status: "ACTIVE",
-                currentStock: 0,
-              },
-            ]);
-            productId = newProd._id as mongoose.Types.ObjectId;
-            productSnapshot.sku = autoSku;
-          }
+      if (input.supplierId && input.supplierId !== purchase.supplierId.toString()) {
+        if (!isDraft && (purchase.amountPaid || 0) > 0) {
+          throw new Error(
+            "Cannot change supplier on a pending purchase with an upfront payment recorded."
+          );
         }
-      } else {
-        const product = await Product.findById(itemInput.productId);
-        if (!product) {
-          throw new Error(`Product '${itemInput.productId}' not found`);
+        const supplier = await Supplier.findById(input.supplierId).session(session);
+        if (!supplier) {
+          throw new Error("Selected supplier not found");
         }
-        productId = product._id as mongoose.Types.ObjectId;
-        unit = product.primaryUnit;
-        productSnapshot = {
-          name: product.name,
-          sku: product.sku || undefined,
-          brand: product.brand,
-          primaryUnit: product.primaryUnit,
-          barcode: product.barcode || undefined,
+        if (supplier.status !== "ACTIVE") {
+          throw new Error(`Supplier '${supplier.name}' is not ACTIVE`);
+        }
+        purchase.supplierId = supplier._id as mongoose.Types.ObjectId;
+        purchase.supplierSnapshot = {
+          name: supplier.name,
+          contactPerson: supplier.contactPerson,
+          phone: supplier.phone,
+          email: supplier.email,
+          gstin: supplier.gstin,
+          address: supplier.address,
         };
       }
 
-      const calc = calculateItemLineValues(
-        itemInput.orderedQty,
-        itemInput.unitPurchasePrice,
-        itemInput.discountAmount || 0,
-        itemInput.taxRate || 0
-      );
+      if (input.supplierInvoiceNumber) {
+        purchase.supplierInvoiceNumber = input.supplierInvoiceNumber.trim();
+      }
+      if (input.supplierInvoiceDate) {
+        purchase.supplierInvoiceDate = new Date(input.supplierInvoiceDate);
+      }
+      if (input.purchaseDate) {
+        purchase.purchaseDate = new Date(input.purchaseDate);
+      }
+      if (input.notes !== undefined) {
+        purchase.notes = input.notes.trim() || undefined;
+      }
+      if (input.status) {
+        if (!isDraft && input.status === "DRAFT") {
+          throw new Error("Cannot revert a pending purchase back to DRAFT.");
+        }
+        purchase.status = input.status;
+      }
+      if (input.amountPaid !== undefined && isDraft) {
+        purchase.amountPaid = round2(input.amountPaid);
+        purchase.paymentStatus = purchase.amountPaid > 0 ? "PARTIALLY_PAID" : "UNPAID";
+      }
+      if (input.destinationLocationId !== undefined) {
+        if (input.destinationLocationId) {
+          const prefLoc = await validateActiveDestinationLocation(
+            input.destinationLocationId,
+            session
+          );
+          purchase.preferredDestinationLocationId = prefLoc._id as mongoose.Types.ObjectId;
+          purchase.preferredDestinationLocationName = prefLoc.name;
+        } else {
+          purchase.preferredDestinationLocationId = undefined;
+          purchase.preferredDestinationLocationName = undefined;
+        }
+      }
 
-      items.push({
-        productId,
-        isManualProduct: Boolean(itemInput.isManualProduct),
-        saveToCatalogue: Boolean(itemInput.saveToCatalogue),
-        productSnapshot,
-        orderedQty: itemInput.orderedQty,
-        receivedQty: 0,
-        unit,
-        unitPurchasePrice: round2(itemInput.unitPurchasePrice),
-        discountAmount: calc.discount,
-        taxRate: round2(itemInput.taxRate || 0),
-        taxAmount: calc.tax,
-        lineTotal: calc.lineTotal,
-        recognizedValue: 0,
-        batches: itemInput.batches || [],
+      if (input.items && input.items.length > 0) {
+        let subtotal = 0;
+        let totalDiscount = 0;
+        let totalTax = 0;
+        let grandTotal = 0;
+
+        const items: any[] = [];
+
+        for (const itemInput of input.items) {
+          const existing = purchase.items.find(
+            (it) =>
+              (it.productId && itemInput.productId && it.productId.toString() === itemInput.productId) ||
+              ((it as any)._id && itemInput.itemId && (it as any)._id.toString() === itemInput.itemId)
+          );
+
+          let productId: mongoose.Types.ObjectId | undefined = undefined;
+          let productSnapshot: PurchaseProductSnapshot;
+          let unit: string = "BAGS";
+
+          if (itemInput.isManualProduct) {
+            const manualName = (itemInput.manualProductName || "").trim();
+            const manualBrand = (itemInput.manualBrand || "").trim() || "Generic";
+            const manualUnit = (itemInput.manualUnit || "").trim() || "BAGS";
+            unit = manualUnit;
+
+            productSnapshot = {
+              name: manualName,
+              sku: undefined,
+              brand: manualBrand,
+              primaryUnit: manualUnit,
+              barcode: undefined,
+            };
+
+            if (itemInput.saveToCatalogue) {
+              const duplicate = await findDuplicateCatalogueProduct(
+                manualName,
+                manualBrand,
+                session
+              );
+              if (duplicate) {
+                productId = duplicate._id as mongoose.Types.ObjectId;
+                productSnapshot.sku = duplicate.sku || undefined;
+                productSnapshot.brand = duplicate.brand;
+                productSnapshot.primaryUnit = duplicate.primaryUnit;
+              } else {
+                const autoSku = await generateAutoSku(session);
+                const catId = await resolveActiveCategoryId(itemInput.manualCategoryId, session);
+                const [newProd] = await Product.create(
+                  [
+                    {
+                      name: manualName,
+                      sku: autoSku,
+                      brand: manualBrand,
+                      categoryId: catId,
+                      primaryUnit: manualUnit as any,
+                      purchasePrice: round2(itemInput.unitPurchasePrice),
+                      sellingPrice: round2(
+                        itemInput.manualSellingPrice || itemInput.unitPurchasePrice
+                      ),
+                      minStockThreshold: 10,
+                      status: "ACTIVE",
+                      currentStock: 0,
+                    },
+                  ],
+                  { session }
+                );
+                productId = newProd._id as mongoose.Types.ObjectId;
+                productSnapshot.sku = autoSku;
+              }
+            }
+          } else {
+            const product = await Product.findById(itemInput.productId).session(session);
+            if (!product) {
+              throw new Error(`Product '${itemInput.productId}' not found`);
+            }
+            productId = product._id as mongoose.Types.ObjectId;
+            unit = product.primaryUnit;
+            productSnapshot = existing?.productSnapshot || {
+              name: product.name,
+              sku: product.sku || undefined,
+              brand: product.brand,
+              primaryUnit: product.primaryUnit,
+              barcode: product.barcode || undefined,
+            };
+          }
+
+          let itemPrefLoc: any = null;
+          if (itemInput.destinationLocationId) {
+            itemPrefLoc = await validateActiveDestinationLocation(
+              itemInput.destinationLocationId,
+              session
+            );
+          }
+
+          const calc = calculateItemLineValues(
+            itemInput.orderedQty,
+            itemInput.unitPurchasePrice,
+            itemInput.discountAmount || 0,
+            itemInput.taxRate || 0
+          );
+
+          items.push({
+            productId,
+            isManualProduct: Boolean(itemInput.isManualProduct),
+            saveToCatalogue: Boolean(itemInput.saveToCatalogue),
+            productSnapshot,
+            orderedQty: itemInput.orderedQty,
+            receivedQty: 0,
+            unit,
+            unitPurchasePrice: round2(itemInput.unitPurchasePrice),
+            discountAmount: calc.discount,
+            taxRate: round2(itemInput.taxRate || 0),
+            taxAmount: calc.tax,
+            lineTotal: calc.lineTotal,
+            recognizedValue: 0,
+            preferredDestinationLocationId: itemPrefLoc?._id,
+            preferredDestinationLocationName: itemPrefLoc?.name,
+            batches: itemInput.batches || [],
+          });
+
+          subtotal = round2(subtotal + calc.taxable);
+          totalDiscount = round2(totalDiscount + calc.discount);
+          totalTax = round2(totalTax + calc.tax);
+          grandTotal = round2(grandTotal + calc.lineTotal);
+        }
+
+        purchase.items = items as any;
+        purchase.subtotal = subtotal;
+        purchase.discountAmount = totalDiscount;
+        purchase.taxAmount = totalTax;
+        purchase.grandTotal = grandTotal;
+      }
+
+      purchase.updatedById = new mongoose.Types.ObjectId(actor.id);
+      await purchase.save({ session });
+
+      await logAuditEvent({
+        action: "PURCHASE_UPDATED" as any,
+        userId: actor.id,
+        userName: actor.name,
+        ipAddress: actor.ip,
+        details: {
+          purchaseId: purchase._id.toString(),
+          purchaseNumber: purchase.purchaseNumber,
+          status: purchase.status,
+        },
+        session,
       });
-
-      subtotal = round2(subtotal + calc.taxable);
-      totalDiscount = round2(totalDiscount + calc.discount);
-      totalTax = round2(totalTax + calc.tax);
-      grandTotal = round2(grandTotal + calc.lineTotal);
-    }
-
-    purchase.items = items as any;
-    purchase.subtotal = subtotal;
-    purchase.discountAmount = totalDiscount;
-    purchase.taxAmount = totalTax;
-    purchase.grandTotal = grandTotal;
+    });
+  } finally {
+    await session.endSession();
   }
 
-  purchase.updatedById = new mongoose.Types.ObjectId(actor.id);
-  await purchase.save();
-
-  await logAuditEvent({
-    action: "PURCHASE_UPDATED" as any,
-    userId: actor.id,
-    userName: actor.name,
-    ipAddress: actor.ip,
-    details: {
-      purchaseId: purchase._id.toString(),
-      purchaseNumber: purchase.purchaseNumber,
-      status: purchase.status,
-    },
-  });
-
-  return getPurchaseById(purchase._id.toString());
+  return getPurchaseById(id);
 }
 
 /**
@@ -1374,39 +1753,60 @@ export async function cancelPurchase(
 ): Promise<IPurchase> {
   await connectDB();
 
-  const purchase = await Purchase.findById(id);
-  if (!purchase) {
-    throw new Error("Purchase order not found");
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const purchase = await Purchase.findById(id).session(session);
+      if (!purchase) {
+        throw new Error("Purchase order not found");
+      }
+
+      if (purchase.status === "CANCELLED") {
+        throw new Error("Purchase order is already cancelled");
+      }
+
+      // Strictly block cancellation if goods have been inwarded into physical stock
+      if (
+        purchase.receivedQty > 0 ||
+        purchase.status === "PARTIALLY_RECEIVED" ||
+        purchase.status === "RECEIVED"
+      ) {
+        throw new Error(
+          `Cannot cancel purchase '${purchase.purchaseNumber}' because ${purchase.receivedQty} units have already been received into stock. Use Purchase Returns to reverse received stock.`
+        );
+      }
+
+      // Block cancellation if linked payments or advance adjustments exist
+      if ((purchase.amountPaid || 0) > 0 || (purchase.advanceAdjustments?.length || 0) > 0) {
+        throw new Error(
+          `Cannot cancel purchase '${purchase.purchaseNumber}' because ₹${(purchase.amountPaid || 0).toFixed(
+            2
+          )} in payments or advance adjustments is linked. Reverse linked payments first.`
+        );
+      }
+
+      purchase.status = "CANCELLED";
+      purchase.updatedById = new mongoose.Types.ObjectId(actor.id);
+      await purchase.save({ session });
+
+      await logAuditEvent({
+        action: "PURCHASE_CANCELLED" as any,
+        userId: actor.id,
+        userName: actor.name,
+        ipAddress: actor.ip,
+        details: {
+          purchaseId: purchase._id.toString(),
+          purchaseNumber: purchase.purchaseNumber,
+          reason,
+        },
+        session,
+      });
+    });
+  } finally {
+    await session.endSession();
   }
 
-  if (purchase.status === "CANCELLED") {
-    throw new Error("Purchase order is already cancelled");
-  }
-
-  // Strictly block cancellation if goods have been inwarded into physical stock
-  if (purchase.receivedQty > 0 || purchase.status === "PARTIALLY_RECEIVED" || purchase.status === "RECEIVED") {
-    throw new Error(
-      `Cannot cancel purchase '${purchase.purchaseNumber}' because ${purchase.receivedQty} items have already been received into stock.`
-    );
-  }
-
-  purchase.status = "CANCELLED";
-  purchase.updatedById = new mongoose.Types.ObjectId(actor.id);
-  await purchase.save();
-
-  await logAuditEvent({
-    action: "PURCHASE_CANCELLED" as any,
-    userId: actor.id,
-    userName: actor.name,
-    ipAddress: actor.ip,
-    details: {
-      purchaseId: purchase._id.toString(),
-      purchaseNumber: purchase.purchaseNumber,
-      reason,
-    },
-  });
-
-  return getPurchaseById(purchase._id.toString());
+  return getPurchaseById(id);
 }
 
 /**
@@ -1419,141 +1819,234 @@ export async function amendPurchase(
 ): Promise<IPurchase> {
   await connectDB();
 
-  const purchase = await Purchase.findById(id);
-  if (!purchase) {
-    throw new Error("Purchase order not found");
-  }
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const purchase = await Purchase.findById(id).session(session);
+      if (!purchase) {
+        throw new Error("Purchase order not found");
+      }
 
-  if (purchase.status === "CANCELLED") {
-    throw new Error("Cannot amend a cancelled purchase order");
-  }
+      if (purchase.status === "CANCELLED") {
+        throw new Error("Cannot amend a cancelled purchase order");
+      }
 
-  const previousItems = JSON.parse(JSON.stringify(purchase.items));
-  const previousGrandTotal = purchase.grandTotal;
+      const previousItems = JSON.parse(JSON.stringify(purchase.items));
+      const previousGrandTotal = purchase.grandTotal;
 
-  // Floor Guard Check
-  for (const itemInput of input.items) {
-    const existing = purchase.items.find(
-      (it) => (it.productId && itemInput.productId && it.productId.toString() === itemInput.productId) ||
-              ((it as any)._id && (itemInput as any).itemId && (it as any)._id.toString() === (itemInput as any).itemId)
-    );
-    if (existing && existing.receivedQty > 0) {
-      if (itemInput.orderedQty < existing.receivedQty) {
-        throw new Error(
-          `Floor Guard: Cannot reduce ordered quantity for '${existing.productSnapshot?.name}' below already received quantity (${existing.receivedQty} ${existing.unit}).`
+      // Ensure no already-received line item was removed
+      for (const existingItem of purchase.items) {
+        if ((existingItem.receivedQty || 0) > 0) {
+          const stillPresent = input.items.some(
+            (itemInput) =>
+              (existingItem.productId &&
+                itemInput.productId &&
+                existingItem.productId.toString() === itemInput.productId) ||
+              ((existingItem as any)._id &&
+                itemInput.itemId &&
+                (existingItem as any)._id.toString() === itemInput.itemId)
+          );
+          if (!stillPresent) {
+            throw new Error(
+              `Floor Guard: Cannot remove '${existingItem.productSnapshot?.name}' because ${existingItem.receivedQty} ${existingItem.unit} have already been received.`
+            );
+          }
+        }
+      }
+
+      // Floor Guard + Received-Line Pricing Protection
+      for (const itemInput of input.items) {
+        const existing = purchase.items.find(
+          (it) =>
+            (it.productId && itemInput.productId && it.productId.toString() === itemInput.productId) ||
+            ((it as any)._id && itemInput.itemId && (it as any)._id.toString() === itemInput.itemId)
         );
+        if (existing && existing.receivedQty > 0) {
+          if (itemInput.orderedQty < existing.receivedQty) {
+            throw new Error(
+              `Floor Guard: Cannot reduce ordered quantity for '${existing.productSnapshot?.name}' below already received quantity (${existing.receivedQty} ${existing.unit}).`
+            );
+          }
+          if (
+            Math.abs(round2(itemInput.unitPurchasePrice) - round2(existing.unitPurchasePrice)) > 0.01 ||
+            Math.abs(round2(itemInput.discountAmount || 0) - round2(existing.discountAmount || 0)) > 0.01 ||
+            Math.abs(round2(itemInput.taxRate || 0) - round2(existing.taxRate || 0)) > 0.01
+          ) {
+            throw new Error(
+              `Cannot modify price, discount, or GST on '${existing.productSnapshot?.name}' because ${existing.receivedQty} ${existing.unit} have already been received into stock.`
+            );
+          }
+        }
       }
-    }
-  }
 
-  let subtotal = 0;
-  let totalDiscount = 0;
-  let totalTax = 0;
-  let grandTotal = 0;
-
-  const revisedItems: any[] = [];
-
-  for (const itemInput of input.items) {
-    const existing = purchase.items.find(
-      (it) => (it.productId && itemInput.productId && it.productId.toString() === itemInput.productId) ||
-              ((it as any)._id && (itemInput as any).itemId && (it as any)._id.toString() === (itemInput as any).itemId)
-    );
-
-    let productId: mongoose.Types.ObjectId | undefined = undefined;
-    let productSnapshot: PurchaseProductSnapshot;
-    let unit: string = "BAGS";
-
-    if (itemInput.isManualProduct || (!itemInput.productId && existing?.isManualProduct)) {
-      unit = itemInput.manualUnit || existing?.unit || "BAGS";
-      productSnapshot = existing?.productSnapshot || {
-        name: itemInput.manualProductName || "Manual Item",
-        brand: itemInput.manualBrand || "Generic",
-        primaryUnit: unit,
-      };
-      productId = existing?.productId ? new mongoose.Types.ObjectId(existing.productId) : undefined;
-    } else {
-      const product = await Product.findById(itemInput.productId);
-      if (!product) {
-        throw new Error(`Product '${itemInput.productId}' not found`);
+      if (input.supplierInvoiceNumber) {
+        purchase.supplierInvoiceNumber = input.supplierInvoiceNumber.trim();
       }
-      productId = product._id as mongoose.Types.ObjectId;
-      unit = product.primaryUnit;
-      productSnapshot = {
-        name: product.name,
-        sku: product.sku || undefined,
-        brand: product.brand,
-        primaryUnit: product.primaryUnit,
-        barcode: product.barcode || undefined,
-      };
-    }
+      if (input.supplierInvoiceDate) {
+        purchase.supplierInvoiceDate = new Date(input.supplierInvoiceDate);
+      }
+      if (input.purchaseDate) {
+        purchase.purchaseDate = new Date(input.purchaseDate);
+      }
+      if (input.notes !== undefined) {
+        purchase.notes = input.notes.trim() || undefined;
+      }
+      if (input.destinationLocationId !== undefined) {
+        if (input.destinationLocationId) {
+          const prefLoc = await validateActiveDestinationLocation(
+            input.destinationLocationId,
+            session
+          );
+          purchase.preferredDestinationLocationId = prefLoc._id as mongoose.Types.ObjectId;
+          purchase.preferredDestinationLocationName = prefLoc.name;
+        } else {
+          purchase.preferredDestinationLocationId = undefined;
+          purchase.preferredDestinationLocationName = undefined;
+        }
+      }
 
-    const calc = calculateItemLineValues(
-      itemInput.orderedQty,
-      itemInput.unitPurchasePrice,
-      itemInput.discountAmount || 0,
-      itemInput.taxRate || 0
-    );
+      let subtotal = 0;
+      let totalDiscount = 0;
+      let totalTax = 0;
+      let grandTotal = 0;
 
-    revisedItems.push({
-      productId,
-      isManualProduct: Boolean(itemInput.isManualProduct || existing?.isManualProduct),
-      saveToCatalogue: Boolean(itemInput.saveToCatalogue || existing?.saveToCatalogue),
-      productSnapshot,
-      orderedQty: itemInput.orderedQty,
-      receivedQty: existing ? existing.receivedQty : 0,
-      unit,
-      unitPurchasePrice: round2(itemInput.unitPurchasePrice),
-      discountAmount: calc.discount,
-      taxRate: round2(itemInput.taxRate || 0),
-      taxAmount: calc.tax,
-      lineTotal: calc.lineTotal,
-      recognizedValue: existing ? existing.recognizedValue : 0,
-      batches: existing?.batches || [],
+      const revisedItems: any[] = [];
+
+      for (const itemInput of input.items) {
+        const existing = purchase.items.find(
+          (it) =>
+            (it.productId && itemInput.productId && it.productId.toString() === itemInput.productId) ||
+            ((it as any)._id && itemInput.itemId && (it as any)._id.toString() === itemInput.itemId)
+        );
+
+        let productId: mongoose.Types.ObjectId | undefined = undefined;
+        let productSnapshot: PurchaseProductSnapshot;
+        let unit: string = "BAGS";
+
+        if (itemInput.isManualProduct || (!itemInput.productId && existing?.isManualProduct)) {
+          unit = existing?.unit || itemInput.manualUnit || "BAGS";
+          productSnapshot = existing?.productSnapshot || {
+            name: itemInput.manualProductName || "Manual Item",
+            brand: itemInput.manualBrand || "Generic",
+            primaryUnit: unit,
+          };
+          productId = existing?.productId
+            ? new mongoose.Types.ObjectId(existing.productId)
+            : undefined;
+        } else {
+          const product = await Product.findById(itemInput.productId).session(session);
+          if (!product) {
+            throw new Error(`Product '${itemInput.productId}' not found`);
+          }
+          productId = product._id as mongoose.Types.ObjectId;
+          unit = product.primaryUnit;
+          productSnapshot = existing?.productSnapshot || {
+            name: product.name,
+            sku: product.sku || undefined,
+            brand: product.brand,
+            primaryUnit: product.primaryUnit,
+            barcode: product.barcode || undefined,
+          };
+        }
+
+        let itemPrefLocId = existing?.preferredDestinationLocationId;
+        let itemPrefLocName = existing?.preferredDestinationLocationName;
+        if (itemInput.destinationLocationId !== undefined) {
+          if (itemInput.destinationLocationId) {
+            const loc = await validateActiveDestinationLocation(
+              itemInput.destinationLocationId,
+              session
+            );
+            itemPrefLocId = loc._id as any;
+            itemPrefLocName = loc.name;
+          } else {
+            itemPrefLocId = undefined;
+            itemPrefLocName = undefined;
+          }
+        }
+
+        const calc = calculateItemLineValues(
+          itemInput.orderedQty,
+          itemInput.unitPurchasePrice,
+          itemInput.discountAmount || 0,
+          itemInput.taxRate || 0
+        );
+
+        revisedItems.push({
+          productId,
+          isManualProduct: Boolean(itemInput.isManualProduct || existing?.isManualProduct),
+          saveToCatalogue: Boolean(itemInput.saveToCatalogue || existing?.saveToCatalogue),
+          productSnapshot,
+          orderedQty: itemInput.orderedQty,
+          receivedQty: existing ? existing.receivedQty : 0,
+          unit,
+          unitPurchasePrice: round2(itemInput.unitPurchasePrice),
+          discountAmount: calc.discount,
+          taxRate: round2(itemInput.taxRate || 0),
+          taxAmount: calc.tax,
+          lineTotal: calc.lineTotal,
+          recognizedValue: existing ? existing.recognizedValue : 0,
+          preferredDestinationLocationId: itemPrefLocId,
+          preferredDestinationLocationName: itemPrefLocName,
+          batches: existing?.batches || [],
+        });
+
+        subtotal = round2(subtotal + calc.taxable);
+        totalDiscount = round2(totalDiscount + calc.discount);
+        totalTax = round2(totalTax + calc.tax);
+        grandTotal = round2(grandTotal + calc.lineTotal);
+      }
+
+      const amendmentNumber = (purchase.amendments?.length || 0) + 1;
+
+      purchase.items = revisedItems as any;
+      purchase.subtotal = subtotal;
+      purchase.discountAmount = totalDiscount;
+      purchase.taxAmount = totalTax;
+      purchase.grandTotal = grandTotal;
+
+      // Re-evaluate receipt status if ordered quantity increased above receivedQty
+      if (purchase.receivedQty > 0) {
+        const allFullyReceived = revisedItems.every(
+          (it) => (it.receivedQty || 0) >= it.orderedQty
+        );
+        purchase.status = allFullyReceived ? "RECEIVED" : "PARTIALLY_RECEIVED";
+      }
+
+      purchase.amendments.push({
+        amendmentNumber,
+        amendedAt: new Date().toISOString(),
+        amendedById: actor.id,
+        amendedByName: actor.name,
+        reason: input.reason.trim(),
+        previousItems,
+        revisedItems: JSON.parse(JSON.stringify(revisedItems)),
+        previousGrandTotal,
+        revisedGrandTotal: grandTotal,
+      });
+
+      purchase.updatedById = new mongoose.Types.ObjectId(actor.id);
+      await purchase.save({ session });
+
+      await logAuditEvent({
+        action: "PURCHASE_AMENDED" as any,
+        userId: actor.id,
+        userName: actor.name,
+        ipAddress: actor.ip,
+        details: {
+          purchaseId: purchase._id.toString(),
+          purchaseNumber: purchase.purchaseNumber,
+          amendmentNumber,
+          reason: input.reason.trim(),
+          previousGrandTotal,
+          newGrandTotal: grandTotal,
+        },
+        session,
+      });
     });
-
-    subtotal = round2(subtotal + calc.taxable);
-    totalDiscount = round2(totalDiscount + calc.discount);
-    totalTax = round2(totalTax + calc.tax);
-    grandTotal = round2(grandTotal + calc.lineTotal);
+  } finally {
+    await session.endSession();
   }
 
-  const amendmentNumber = (purchase.amendments?.length || 0) + 1;
-
-  purchase.items = revisedItems as any;
-  purchase.subtotal = subtotal;
-  purchase.discountAmount = totalDiscount;
-  purchase.taxAmount = totalTax;
-  purchase.grandTotal = grandTotal;
-
-  purchase.amendments.push({
-    amendmentNumber,
-    amendedAt: new Date().toISOString(),
-    amendedById: actor.id,
-    amendedByName: actor.name,
-    reason: input.reason.trim(),
-    previousItems,
-    revisedItems: JSON.parse(JSON.stringify(revisedItems)),
-    previousGrandTotal,
-    revisedGrandTotal: grandTotal,
-  });
-
-  purchase.updatedById = new mongoose.Types.ObjectId(actor.id);
-  await purchase.save();
-
-  await logAuditEvent({
-    action: "PURCHASE_AMENDED" as any,
-    userId: actor.id,
-    userName: actor.name,
-    ipAddress: actor.ip,
-    details: {
-      purchaseId: purchase._id.toString(),
-      purchaseNumber: purchase.purchaseNumber,
-      amendmentNumber,
-      reason: input.reason.trim(),
-      previousGrandTotal,
-      newGrandTotal: grandTotal,
-    },
-  });
-
-  return getPurchaseById(purchase._id.toString());
+  return getPurchaseById(id);
 }

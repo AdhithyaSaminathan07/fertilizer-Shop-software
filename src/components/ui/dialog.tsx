@@ -73,7 +73,7 @@ export function Dialog({
             role="dialog"
             aria-modal="true"
             className={cn(
-              "relative w-full rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 z-10",
+              "relative w-full max-h-[92vh] overflow-y-auto rounded-2xl bg-white p-4 sm:p-6 shadow-2xl border border-slate-200 z-10",
               maxWidthClasses[maxWidth],
               className
             )}

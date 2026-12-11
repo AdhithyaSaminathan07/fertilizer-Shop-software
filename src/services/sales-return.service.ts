@@ -1,9 +1,23 @@
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db";
+import { getNextFormattedNumber, getYearMonthPrefix } from "@/lib/counter";
 import { SalesReturn, ISalesReturnDocument } from "@/models/sales-return";
 import { Sale } from "@/models/sale";
+import { Customer } from "@/models/customer";
+import { Batch } from "@/models/batch";
+import { Product } from "@/models/product";
+import { StockLocation } from "@/models/stock-location";
+import { WarehouseStock } from "@/models/warehouse-stock";
+import { StockAdjustment } from "@/models/stock-adjustment";
 import { logAuditEvent } from "@/lib/auth";
 import { round2 } from "@/services/purchase.service";
+import { areUnitsCompatible, toPrimaryUnits } from "@/lib/units";
+import {
+  adjustLocationStock,
+  getRetailLocation,
+  isMultiLocationConfigured,
+} from "@/services/warehouse-stock.service";
+import { generateAdjustmentNumber } from "@/services/inventory.service";
 import type {
   ISalesReturn,
   ISalesReturnItem,
@@ -22,29 +36,24 @@ export interface ActorContext {
  * Sequential Sales Return Number Generator: SRET-YYYYMM-XXXX
  */
 export async function generateSalesReturnNumber(
-  session?: mongoose.ClientSession
+  _session?: mongoose.ClientSession
 ): Promise<string> {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const prefix = `SRET-${year}${month}-`;
-
-  const lastReturn = await SalesReturn.findOne({
-    returnNumber: { $regex: `^${prefix}` },
-  })
-    .sort({ returnNumber: -1 })
-    .session(session || null);
-
-  let sequence = 1;
-  if (lastReturn && lastReturn.returnNumber) {
-    const parts = lastReturn.returnNumber.split("-");
-    const lastSeq = parseInt(parts[2], 10);
-    if (!isNaN(lastSeq)) {
-      sequence = lastSeq + 1;
-    }
-  }
-
-  return `${prefix}${String(sequence).padStart(4, "0")}`;
+  const prefix = getYearMonthPrefix("SRET");
+  return getNextFormattedNumber({
+    prefix,
+    findMaxExistingSeq: async () => {
+      const lastReturn = await SalesReturn.findOne({
+        returnNumber: { $regex: `^${prefix}` },
+      })
+        .sort({ returnNumber: -1 })
+        .select("returnNumber")
+        .lean();
+      if (!lastReturn?.returnNumber) return 0;
+      const parts = lastReturn.returnNumber.split("-");
+      const lastSeq = parseInt(parts[2], 10);
+      return isNaN(lastSeq) ? 0 : lastSeq;
+    },
+  });
 }
 
 /**
@@ -161,11 +170,12 @@ export async function createSalesReturn(
       // Match item against original sale
       const origItem = sale.items.find(
         (it) =>
-          it.productId.toString() === itemInput.productId &&
+          Boolean(it.productId) &&
+          it.productId!.toString() === itemInput.productId &&
           (!itemInput.batchNumber || it.batchNumber === itemInput.batchNumber)
       );
 
-      if (!origItem) {
+      if (!origItem || !origItem.productId) {
         throw new Error(`Product not found in original sales invoice`);
       }
 
@@ -229,6 +239,22 @@ export async function createSalesReturn(
     const initialStatus: ReturnStatus = input.submitForApproval ? "PENDING_APPROVAL" : "DRAFT";
     const now = new Date();
 
+    const stockDisposition = input.stockDisposition || "RESTOCK_TO_LOCATION";
+    let destLoc: any = null;
+    if (stockDisposition === "RESTOCK_TO_LOCATION") {
+      const multiLoc = await isMultiLocationConfigured(dbSession);
+      if (multiLoc) {
+        if (input.destinationLocationId) {
+          destLoc = await StockLocation.findById(input.destinationLocationId).session(dbSession);
+          if (!destLoc || destLoc.status !== "ACTIVE") {
+            throw new Error("Selected return destination location is missing or inactive.");
+          }
+        } else {
+          destLoc = await getRetailLocation(dbSession);
+        }
+      }
+    }
+
     const returnDoc = new SalesReturn({
       returnNumber,
       returnDate: input.returnDate ? new Date(input.returnDate) : now,
@@ -249,6 +275,9 @@ export async function createSalesReturn(
       refundTotal,
       refundMethod: input.refundMethod,
       refundReference: input.refundReference?.trim(),
+      stockDisposition,
+      destinationLocationId: destLoc ? destLoc._id : undefined,
+      destinationLocationName: destLoc ? destLoc.name : undefined,
       status: initialStatus,
       statusHistory: [
         {
@@ -283,6 +312,7 @@ export async function createSalesReturn(
         itemCount: processedItems.length,
       },
       ipAddress: actor.ip,
+      session: dbSession,
     });
 
     await dbSession.commitTransaction();
@@ -362,11 +392,12 @@ export async function updateSalesReturn(
 
         const origItem = sale.items.find(
           (it) =>
-            it.productId.toString() === itemInput.productId &&
+            Boolean(it.productId) &&
+            it.productId!.toString() === itemInput.productId &&
             (!itemInput.batchNumber || it.batchNumber === itemInput.batchNumber)
         );
 
-        if (!origItem) {
+        if (!origItem || !origItem.productId) {
           throw new Error(`Product not found in original sales invoice`);
         }
 
@@ -453,6 +484,7 @@ export async function updateSalesReturn(
         status: returnDoc.status,
       },
       ipAddress: actor.ip,
+      session: dbSession,
     });
 
     await dbSession.commitTransaction();
@@ -485,7 +517,7 @@ export async function approveSalesReturn(
       throw new Error("Sales return not found");
     }
 
-    if (returnDoc.status === "APPROVED") {
+    if (returnDoc.status === "APPROVED" || returnDoc.accountingApplied) {
       throw new Error("Sales return is already approved");
     }
 
@@ -525,6 +557,193 @@ export async function approveSalesReturn(
     }
 
     const now = new Date();
+    const disposition = returnDoc.stockDisposition || "RESTOCK_TO_LOCATION";
+    const multiLoc = await isMultiLocationConfigured(dbSession);
+    let destLoc: any = null;
+
+    // Fetch original sale once for credit adjustment & unit conversion
+    const saleDoc = await Sale.findById(returnDoc.saleId).session(dbSession);
+    const saleItemUnitMap = new Map<string, string>();
+    for (const si of saleDoc?.items || []) {
+      if (si.productId) {
+        saleItemUnitMap.set(si.productId.toString(), si.unit);
+      }
+    }
+
+    if (disposition === "RESTOCK_TO_LOCATION") {
+      if (multiLoc) {
+        if (returnDoc.destinationLocationId) {
+          destLoc = await StockLocation.findById(returnDoc.destinationLocationId).session(dbSession);
+          if (!destLoc || destLoc.status !== "ACTIVE") {
+            throw new Error("Return destination location is missing or inactive.");
+          }
+        } else {
+          destLoc = await getRetailLocation(dbSession);
+          if (!destLoc) {
+            throw new Error("Active Retail Shop or destination location is required to restock sales return.");
+          }
+          returnDoc.destinationLocationId = destLoc._id;
+          returnDoc.destinationLocationName = destLoc.name;
+        }
+      }
+
+      for (const item of returnDoc.items) {
+        let restockQty = round2(item.returnQty);
+        if (restockQty <= 0) continue;
+
+        const prodDoc = await Product.findById(item.productId)
+          .select("primaryUnit unitConversion")
+          .session(dbSession)
+          .lean();
+        const soldUnit = (
+          saleItemUnitMap.get(item.productId.toString()) ||
+          item.productSnapshot.primaryUnit ||
+          "PCS"
+        ).toUpperCase();
+        if (
+          prodDoc &&
+          soldUnit !== prodDoc.primaryUnit &&
+          prodDoc.unitConversion?.enabled &&
+          prodDoc.unitConversion.baseUnit?.toUpperCase() === soldUnit &&
+          (prodDoc.unitConversion.conversionRatio || 0) > 0 &&
+          areUnitsCompatible(prodDoc.primaryUnit, soldUnit as any)
+        ) {
+          restockQty = round2(
+            toPrimaryUnits(restockQty, prodDoc.unitConversion.conversionRatio!)
+          );
+        }
+
+        let batch = item.batchNumber
+          ? await Batch.findOne({
+              productId: item.productId,
+              batchNumber: item.batchNumber.toUpperCase().trim(),
+            }).session(dbSession)
+          : null;
+
+        if (!batch) {
+          const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+          batch = await Batch.findOne({
+            productId: item.productId,
+            status: { $ne: "EXPIRED" },
+            $or: [
+              { expiryDate: { $exists: false } },
+              { expiryDate: null },
+              { expiryDate: { $gte: startOfToday } },
+            ],
+          })
+            .sort({ createdAt: -1 })
+            .session(dbSession);
+        }
+
+        if (!batch) {
+          const [createdBatch] = await Batch.create(
+            [
+              {
+                productId: item.productId,
+                batchNumber: (item.batchNumber || `SRET-${returnDoc.returnNumber.slice(-4)}`).toUpperCase(),
+                quantity: 0,
+                purchasePrice: 0,
+                status: "ACTIVE",
+              },
+            ],
+            { session: dbSession }
+          );
+          batch = createdBatch;
+        }
+
+        if (multiLoc && destLoc) {
+          const wsBefore = await WarehouseStock.findOne({
+            locationId: destLoc._id,
+            batchId: batch._id,
+          })
+            .select("quantity")
+            .session(dbSession)
+            .lean();
+          const prevQty = round2(wsBefore?.quantity || 0);
+
+          const wsAfter = await adjustLocationStock({
+            locationId: destLoc._id,
+            productId: item.productId,
+            batchId: batch._id,
+            deltaAvailable: restockQty,
+            unit: item.productSnapshot.primaryUnit || "PCS",
+            session: dbSession,
+          });
+
+          const adjNumber = await generateAdjustmentNumber();
+          await StockAdjustment.create(
+            [
+              {
+                adjustmentNumber: adjNumber,
+                date: now,
+                productId: item.productId,
+                productSnapshot: {
+                  name: item.productSnapshot.name,
+                  sku: item.productSnapshot.sku,
+                  primaryUnit: item.productSnapshot.primaryUnit || "PCS",
+                },
+                locationId: destLoc._id,
+                locationName: destLoc.name,
+                batchId: batch._id,
+                batchNumber: batch.batchNumber,
+                type: "INCREASE",
+                previousQuantity: prevQty,
+                adjustmentQuantity: restockQty,
+                newQuantity: round2(wsAfter?.quantity ?? prevQty + restockQty),
+                reason: "OTHER",
+                explanation: `Sales Return ${returnDoc.returnNumber} restocked to ${destLoc.name}`,
+                enteredQuantity: restockQty,
+                enteredUnit: item.productSnapshot.primaryUnit || "PCS",
+                createdById: new mongoose.Types.ObjectId(actor.id),
+                createdByName: actor.name,
+              },
+            ],
+            { session: dbSession }
+          );
+        } else {
+          // Legacy pre-migration mode
+          await Product.findByIdAndUpdate(
+            item.productId,
+            { $inc: { currentStock: restockQty } },
+            { session: dbSession }
+          );
+          batch.quantity = round2((batch.quantity || 0) + restockQty);
+          if (batch.status === "DEPLETED" && batch.quantity > 0) {
+            batch.status = "ACTIVE";
+          }
+          await batch.save({ session: dbSession });
+        }
+      }
+    }
+
+    // Separate Approval from Cash Settlement:
+    // 1. Adjust outstanding credit on original Sale & Customer if unpaid balance exists
+    const saleOutstanding = round2(saleDoc?.outstandingAmount || 0);
+    const creditReduction = round2(Math.min(returnDoc.refundTotal, saleOutstanding));
+    const pendingRefund = round2(Math.max(0, returnDoc.refundTotal - creditReduction));
+
+    if (creditReduction > 0 && saleDoc) {
+      saleDoc.outstandingAmount = round2(saleOutstanding - creditReduction);
+      await saleDoc.save({ session: dbSession });
+
+      if (saleDoc.customerId) {
+        await Customer.findOneAndUpdate(
+          {
+            _id: saleDoc.customerId,
+            outstandingCredit: { $gte: round2(creditReduction - 0.0001) },
+          },
+          { $inc: { outstandingCredit: -creditReduction } },
+          { session: dbSession }
+        );
+      }
+    }
+
+    returnDoc.creditAdjustedAmount = creditReduction;
+    returnDoc.pendingRefundAmount = pendingRefund;
+    returnDoc.refundSettledAmount = 0;
+    returnDoc.refundSettlementStatus =
+      pendingRefund > 0 ? "PENDING_SETTLEMENT" : "NOT_APPLICABLE";
+    returnDoc.accountingApplied = true;
     returnDoc.status = "APPROVED";
     returnDoc.approvedAt = now;
     returnDoc.approvedById = new mongoose.Types.ObjectId(actor.id);
@@ -535,7 +754,10 @@ export async function approveSalesReturn(
       changedAt: now.toISOString(),
       changedById: actor.id,
       changedByName: actor.name,
-      reason: "Sales return authorized and approved",
+      reason:
+        disposition === "DAMAGED_NOT_RESALABLE"
+          ? "Sales return approved (marked damaged/not resalable — excluded from sellable stock)"
+          : `Sales return approved and restocked to ${destLoc?.name || "Inventory"}`,
     });
 
     await returnDoc.save({ session: dbSession });
@@ -549,8 +771,13 @@ export async function approveSalesReturn(
         resourceId: returnDoc._id.toString(),
         returnNumber: returnDoc.returnNumber,
         refundTotal: returnDoc.refundTotal,
+        creditAdjustedAmount: creditReduction,
+        pendingRefundAmount: pendingRefund,
+        stockDisposition: disposition,
+        destinationLocationName: destLoc?.name,
       },
       ipAddress: actor.ip,
+      session: dbSession,
     });
 
     await dbSession.commitTransaction();
@@ -560,6 +787,122 @@ export async function approveSalesReturn(
     throw error;
   } finally {
     dbSession.endSession();
+  }
+}
+
+/**
+ * Record an actual cash/UPI/bank refund settlement for an approved Sales Return.
+ * Separate from approval so Cashbook only records real cash disbursements.
+ */
+export async function recordSalesReturnRefund(
+  id: string,
+  input: {
+    amount: number;
+    method: "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE";
+    date?: string;
+    reference?: string;
+    notes?: string;
+    idempotencyKey?: string;
+  },
+  actor: ActorContext
+): Promise<ISalesReturn> {
+  await connectDB();
+
+  const amount = round2(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Refund settlement amount must be greater than 0");
+  }
+
+  const parsedDate = input.date ? new Date(input.date) : new Date();
+  if (isNaN(parsedDate.getTime())) {
+    throw new Error("Invalid refund date");
+  }
+
+  const trimmedKey = input.idempotencyKey?.trim() || undefined;
+  const dbSession = await mongoose.startSession();
+  let result: ISalesReturn | null = null;
+
+  try {
+    await dbSession.withTransaction(async () => {
+      const returnDoc = await SalesReturn.findById(id).session(dbSession);
+      if (!returnDoc) throw new Error("Sales return not found");
+      if (returnDoc.status !== "APPROVED") {
+        throw new Error("Only APPROVED sales returns can record a cash refund settlement");
+      }
+
+      if (
+        trimmedKey &&
+        (returnDoc.settlementHistory || []).some((s: any) => s.idempotencyKey === trimmedKey)
+      ) {
+        result = returnDoc.toJSON() as unknown as ISalesReturn;
+        return;
+      }
+
+      const pending = round2(returnDoc.pendingRefundAmount || 0);
+      if (amount > pending) {
+        throw new Error(
+          `Refund amount (₹${amount.toFixed(2)}) exceeds pending refund balance (₹${pending.toFixed(2)})`
+        );
+      }
+
+      const now = new Date();
+      returnDoc.pendingRefundAmount = round2(pending - amount);
+      returnDoc.refundSettledAmount = round2((returnDoc.refundSettledAmount || 0) + amount);
+      returnDoc.refundSettledAt = parsedDate;
+      returnDoc.refundSettlementMethod = input.method;
+      returnDoc.refundSettlementReference = input.reference?.trim() || undefined;
+      returnDoc.refundSettlementStatus =
+        returnDoc.pendingRefundAmount <= 0 ? "SETTLED" : "PENDING_SETTLEMENT";
+
+      if (!returnDoc.settlementHistory) {
+        returnDoc.settlementHistory = [];
+      }
+      returnDoc.settlementHistory.push({
+        amount,
+        method: input.method,
+        date: parsedDate.toISOString(),
+        reference: input.reference?.trim() || undefined,
+        notes: input.notes?.trim() || undefined,
+        idempotencyKey: trimmedKey,
+        recordedById: actor.id,
+        recordedByName: actor.name,
+        recordedAt: now.toISOString(),
+      });
+
+      returnDoc.statusHistory.push({
+        status: "APPROVED",
+        changedAt: now.toISOString(),
+        changedById: actor.id,
+        changedByName: actor.name,
+        reason: `Refund settled: ₹${amount.toFixed(2)} via ${input.method}${input.reference ? ` (${input.reference})` : ""}`,
+      });
+
+      await returnDoc.save({ session: dbSession });
+
+      await logAuditEvent({
+        userId: actor.id,
+        userName: actor.name,
+        action: "SALES_RETURN_UPDATED",
+        details: {
+          resourceType: "SALES_RETURN",
+          resourceId: returnDoc._id.toString(),
+          returnNumber: returnDoc.returnNumber,
+          settledAmount: amount,
+          method: input.method,
+          date: parsedDate.toISOString(),
+          reference: input.reference,
+          notes: input.notes,
+        },
+        ipAddress: actor.ip,
+        session: dbSession,
+      });
+
+      result = returnDoc.toJSON() as unknown as ISalesReturn;
+    });
+
+    return result!;
+  } finally {
+    await dbSession.endSession();
   }
 }
 

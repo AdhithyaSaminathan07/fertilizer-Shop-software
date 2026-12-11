@@ -9,7 +9,6 @@ import {
   RefreshCw,
   AlertCircle,
 } from "lucide-react";
-import { InventoryNav } from "@/components/inventory/inventory-nav";
 import { StockAdjustmentDialog } from "@/components/inventory/stock-adjustment-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -93,35 +92,27 @@ export default function ExpiryMonitorPage() {
   const sixtyCount = batches.filter((b) => b.expiryBucket === "EXPIRING_60D").length;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
-              <ClockAlert className="h-6 w-6 text-rose-600" />
-              Batch Expiry Monitoring & FEFO Tracking
-            </h1>
-            <p className="text-sm text-slate-500">
-              Track expiring batches to prevent write-offs and enforce FEFO sales allocation
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setLoading(true);
-              setRefreshTrigger((prev) => prev + 1);
-            }}
-            disabled={loading}
-            className="gap-1.5 self-start sm:self-auto"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-        </div>
-
-        {/* Tab Subnavigation */}
-        <InventoryNav />
+    <div className="space-y-5 min-w-0">
+      {/* Compact Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
+          <ClockAlert className="h-6 w-6 text-rose-600 shrink-0" />
+          <span>Stock Batches &amp; Expiry</span>
+        </h1>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setLoading(true);
+            setRefreshTrigger((prev) => prev + 1);
+          }}
+          disabled={loading}
+          className="gap-1.5 w-full sm:w-auto justify-center"
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+          Refresh
+        </Button>
+      </div>
 
         {/* Bucket KPI Summary */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -236,8 +227,9 @@ export default function ExpiryMonitorPage() {
           </div>
         )}
 
-        {/* Table */}
+        {/* Desktop Table & Mobile Cards */}
         <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+          <div className="hidden md:block">
           <Table>
             <TableHeader className="bg-slate-50/75">
               <TableRow>
@@ -359,6 +351,95 @@ export default function ExpiryMonitorPage() {
               )}
             </TableBody>
           </Table>
+          </div>
+
+          {/* Mobile Batch Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {loading ? (
+              <div className="p-3 space-y-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-24 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : batches.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-500">
+                No active batches found matching the selected expiry filters.
+              </div>
+            ) : (
+              batches.map((b) => {
+                const isExpired = b.expiryBucket === "EXPIRED";
+                const is7d = b.expiryBucket === "EXPIRING_7D";
+                const is30d = b.expiryBucket === "EXPIRING_30D";
+                return (
+                  <div key={b.batchId} className="p-3.5 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">{b.productName}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          Batch: {b.batchNumber} &bull; {b.categoryName}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          isExpired
+                            ? "bg-rose-100 text-rose-800"
+                            : is7d
+                            ? "bg-orange-100 text-orange-800"
+                            : is30d
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-blue-100 text-blue-800"
+                        }`}
+                      >
+                        {b.expiryBucket.replace(/_/g, " ")}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2">
+                      <div>
+                        <span className="block text-[10px] text-slate-500">Stock</span>
+                        <span className="font-bold text-slate-900">
+                          {b.quantity} {b.primaryUnit}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-slate-500">Valuation</span>
+                        <span className="font-semibold text-slate-800">
+                          ₹{b.totalValuation.toLocaleString("en-IN", { minimumFractionDigits: 0 })}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-slate-500">Expiry</span>
+                        <span className={`font-semibold ${isExpired ? "text-rose-600" : "text-slate-800"}`}>
+                          {new Date(b.expiryDate).toLocaleDateString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            year: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                      <span className={`text-[11px] font-semibold ${isExpired ? "text-rose-600" : "text-slate-500"}`}>
+                        {isExpired ? `${Math.abs(b.daysRemaining)} days ago` : `${b.daysRemaining} days left`}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setSelectedBatchForWriteoff(b)}
+                        className={`h-8 px-2.5 text-xs gap-1 ${
+                          isExpired
+                            ? "border-rose-600 text-rose-700 hover:bg-rose-50"
+                            : "border-slate-300 text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Write-off
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
 
         {/* Dialog for batch write-off */}
