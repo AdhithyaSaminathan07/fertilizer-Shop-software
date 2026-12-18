@@ -519,14 +519,14 @@ export async function deleteProductPermanently(
     purchaseReturnsCount,
   ] = await Promise.all([
     Sale.countDocuments({ "items.productId": oid }),
-    Purchase.countDocuments({ "items.productId": oid }),
+    Purchase.countDocuments({ "items.productId": oid as any }),
     Batch.countDocuments({ productId: oid }),
     StockAdjustment.countDocuments({ productId: oid }),
     WarehouseStock.countDocuments({ productId: oid }),
     StockTransfer.countDocuments({ "items.productId": oid }),
-    StockCountSession.countDocuments({ "items.productId": oid }),
-    SalesReturn.countDocuments({ "items.productId": oid }),
-    PurchaseReturn.countDocuments({ "items.productId": oid }),
+    StockCountSession.countDocuments({ "items.productId": oid as any }),
+    SalesReturn.countDocuments({ "items.productId": oid as any }),
+    PurchaseReturn.countDocuments({ "items.productId": oid as any }),
   ]);
 
   const reasons: string[] = [];
