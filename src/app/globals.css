@@ -66,3 +66,52 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* Compact FloatingBottomNav & matching clearance on short mobile/tablet viewports */
+@media (max-height: 600px) and (max-width: 1023px) {
+  .kasi-bottom-nav {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 6px) !important;
+  }
+
+  .kasi-bottom-nav-pill {
+    border-radius: 20px !important;
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
+  }
+
+  .kasi-bottom-nav-item {
+    min-height: 38px !important;
+    padding-top: 2px !important;
+    padding-bottom: 2px !important;
+    gap: 2px !important;
+  }
+
+  .kasi-bottom-nav-icon {
+    width: 16px !important;
+    height: 16px !important;
+  }
+
+  .kasi-bottom-nav-center-wrap {
+    padding-bottom: 2px !important;
+  }
+
+  .kasi-bottom-nav-center-btn {
+    width: 40px !important;
+    height: 40px !important;
+    margin-top: -14px !important;
+    --tw-ring-offset-width: 0px;
+  }
+
+  .kasi-bottom-nav-center-icon {
+    width: 18px !important;
+    height: 18px !important;
+  }
+
+  .kasi-bottom-nav-center-label {
+    margin-top: 2px !important;
+  }
+
+  .kasi-bottom-nav-clearance {
+    height: calc(env(safe-area-inset-bottom, 0px) + 5.5rem) !important;
+  }
+}

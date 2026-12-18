@@ -3,7 +3,7 @@ import { getCurrentUser, hasPermission } from "@/lib/auth";
 import { errorResponse, successResponse } from "@/lib/api-response";
 import { HTTP_STATUS } from "@/constants/http-status";
 import { updateProductSchema } from "@/validations/product";
-import { getProductById, updateProduct, archiveProduct } from "@/services/product.service";
+import { getProductById, updateProduct, archiveProduct, deleteProductPermanently } from "@/services/product.service";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -85,15 +85,32 @@ export async function DELETE(
 
   const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
 
+  const permanent = new URL(request.url).searchParams.get("permanent") === "true";
+
   try {
+    if (permanent) {
+      const result = await deleteProductPermanently(id, {
+        id: currentUser.id,
+        name: currentUser.name,
+        ip: ipAddress,
+      });
+      return successResponse(result);
+    }
+
     await archiveProduct(id, {
       id: currentUser.id,
       name: currentUser.name,
       ip: ipAddress,
     });
     return successResponse({ message: "Product archived successfully." });
-  } catch (err) {
-    return errorResponse(err instanceof Error ? err.message : "Failed to archive product", HTTP_STATUS.BAD_REQUEST);
+  } catch (err: any) {
+    const status =
+      err?.statusCode === 409
+        ? HTTP_STATUS.CONFLICT
+        : err?.message === "Product not found"
+          ? HTTP_STATUS.NOT_FOUND
+          : HTTP_STATUS.BAD_REQUEST;
+    return errorResponse(err instanceof Error ? err.message : "Failed to remove product", status);
   }
 }
 

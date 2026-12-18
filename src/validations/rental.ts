@@ -74,6 +74,14 @@ export const returnRentalItemSchema = z.object({
   returnCondition: z.enum(["GOOD", "DAMAGED"]),
 });
 
+export const returnRentalPaymentSchema = z.object({
+  method: z.enum(["CASH", "UPI", "CREDIT", "SPLIT", "ADVANCE"]),
+  cashAmount: z.number().min(0).default(0),
+  upiAmount: z.number().min(0).default(0),
+  upiReference: z.string().trim().max(100).optional(),
+  creditAmount: z.number().min(0).default(0),
+});
+
 export const returnRentalSchema = z
   .object({
     items: z.array(returnRentalItemSchema).min(1).optional(),
@@ -84,6 +92,8 @@ export const returnRentalSchema = z
     returnCondition: z.enum(["GOOD", "DAMAGED"]).optional(),
     amountReceived: z.number().min(0, "Amount received cannot be negative").default(0),
     notes: z.string().trim().max(500).optional().or(z.literal("")),
+    customerId: z.string().regex(OBJECT_ID_REGEX, "Valid customer ID is required").optional(),
+    payment: returnRentalPaymentSchema.optional(),
   })
   .superRefine((data, ctx) => {
     const hasItems = Array.isArray(data.items) && data.items.length > 0;

@@ -6,7 +6,6 @@ import {
   Menu,
   Search,
   Bell,
-  Plus,
   HelpCircle,
   User,
   Settings,
@@ -14,7 +13,6 @@ import {
   Calendar,
   Shield,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dropdown } from "@/components/ui/dropdown";
 import { useToast } from "@/components/ui/toast";
@@ -23,13 +21,12 @@ import type { SafeUser } from "@/types/auth";
 
 interface TopNavProps {
   onOpenMobileDrawer: () => void;
-  onOpenQuickBillModal: () => void;
+  onOpenQuickBillModal?: () => void;
   className?: string;
 }
 
 export function TopNav({
   onOpenMobileDrawer,
-  onOpenQuickBillModal,
 }: TopNavProps) {
   const router = useRouter();
   const toast = useToast();
@@ -232,18 +229,6 @@ export function TopNav({
 
         {/* PWA Install Button (hidden when already installed or unsupported) */}
         <PwaInstallButton />
-
-        {/* Quick New Bill Button */}
-        <Button
-          onClick={onOpenQuickBillModal}
-          size="sm"
-          variant="primary"
-          leftIcon={<Plus className="h-4 w-4" />}
-          className="shadow-sm"
-        >
-          <span className="hidden sm:inline">New Bill</span>
-          <span className="sm:hidden">Bill</span>
-        </Button>
 
         {/* Notification Bell */}
         <Dropdown

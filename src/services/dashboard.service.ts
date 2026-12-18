@@ -83,14 +83,17 @@ function resolveDashboardRange(params?: {
   return { period: "TODAY", startYmd: todayYmd, endYmd: todayYmd, start, end };
 }
 
-async function aggregateSalesInRange(start: Date, end: Date) {
+async function aggregateSalesInRange(start: Date, end: Date, productOnly = false) {
+  const match: Record<string, unknown> = {
+    status: "COMPLETED",
+    invoiceDate: { $gte: start, $lte: end },
+  };
+  if (productOnly) {
+    match.invoiceType = { $ne: "EQUIPMENT_RENTAL" };
+  }
+
   const [agg] = await Sale.aggregate([
-    {
-      $match: {
-        status: "COMPLETED",
-        invoiceDate: { $gte: start, $lte: end },
-      },
-    },
+    { $match: match },
     {
       $group: {
         _id: null,
@@ -99,6 +102,7 @@ async function aggregateSalesInRange(start: Date, end: Date) {
         cashAmount: { $sum: { $ifNull: ["$payment.cashAmount", 0] } },
         upiAmount: { $sum: { $ifNull: ["$payment.upiAmount", 0] } },
         creditAmount: { $sum: { $ifNull: ["$payment.creditAmount", 0] } },
+        outstandingAmount: { $sum: { $ifNull: ["$outstandingAmount", 0] } },
         advanceApplied: { $sum: { $ifNull: ["$payment.advanceApplied", 0] } },
       },
     },
@@ -110,6 +114,7 @@ async function aggregateSalesInRange(start: Date, end: Date) {
     cashAmount: round2(agg?.cashAmount || 0),
     upiAmount: round2(agg?.upiAmount || 0),
     creditAmount: round2(agg?.creditAmount || 0),
+    outstandingAmount: round2(agg?.outstandingAmount || 0),
     advanceApplied: round2(agg?.advanceApplied || 0),
   };
 }
@@ -167,6 +172,15 @@ export async function getDashboardData(params?: {
     recentSupPayRaw,
     recentExpensesRaw,
     recentRentalsRaw,
+    periodProductSalesAgg,
+    periodAllSalesAgg,
+    periodCustPayCollectedAgg,
+    liveProductOutstandingAgg,
+    liveRentalOutstandingAgg,
+    rentalIssuedCount,
+    rentalReturnedAgg,
+    activeRentalsCount,
+    recentProductBillsRaw,
   ] = await Promise.all([
     getShopSettings().catch(() => null),
     permissions.sales ? aggregateSalesInRange(todayDates.start, todayDates.end) : Promise.resolve(null),
@@ -276,6 +290,82 @@ export async function getDashboardData(params?: {
           .sort({ updatedAt: -1, createdAt: -1 })
           .limit(5)
           .select("rentalNumber customerName status dailyRate totalAmount issueDate returnDate items")
+          .lean()
+      : Promise.resolve([]),
+    permissions.sales
+      ? aggregateSalesInRange(selectedRange.start, selectedRange.end, true)
+      : Promise.resolve(null),
+    permissions.sales
+      ? aggregateSalesInRange(selectedRange.start, selectedRange.end, false)
+      : Promise.resolve(null),
+    permissions.sales || permissions.customers
+      ? CustomerPayment.aggregate([
+          {
+            $match: {
+              status: "RECORDED",
+              paymentDate: { $gte: selectedRange.start, $lte: selectedRange.end },
+            },
+          },
+          { $group: { _id: null, total: { $sum: "$amount" } } },
+        ])
+      : Promise.resolve([]),
+    permissions.sales
+      ? Sale.aggregate([
+          {
+            $match: {
+              status: "COMPLETED",
+              invoiceType: { $ne: "EQUIPMENT_RENTAL" },
+              outstandingAmount: { $gt: 0 },
+            },
+          },
+          { $group: { _id: null, total: { $sum: "$outstandingAmount" } } },
+        ])
+      : Promise.resolve([]),
+    permissions.rentals
+      ? Sale.aggregate([
+          {
+            $match: {
+              status: "COMPLETED",
+              invoiceType: "EQUIPMENT_RENTAL",
+              outstandingAmount: { $gt: 0 },
+            },
+          },
+          { $group: { _id: null, total: { $sum: "$outstandingAmount" } } },
+        ])
+      : Promise.resolve([]),
+    permissions.rentals
+      ? EquipmentRental.countDocuments({
+          issueDate: { $gte: selectedRange.start, $lte: selectedRange.end },
+        })
+      : Promise.resolve(0),
+    permissions.rentals
+      ? EquipmentRental.aggregate([
+          {
+            $match: {
+              status: "RETURNED",
+              returnDate: { $gte: selectedRange.start, $lte: selectedRange.end },
+            },
+          },
+          {
+            $group: {
+              _id: null,
+              count: { $sum: 1 },
+              totalCharges: { $sum: { $ifNull: ["$totalAmount", 0] } },
+            },
+          },
+        ])
+      : Promise.resolve([]),
+    permissions.rentals
+      ? EquipmentRental.countDocuments({ status: "ACTIVE" })
+      : Promise.resolve(0),
+    permissions.sales
+      ? Sale.find({
+          status: "COMPLETED",
+          invoiceType: { $ne: "EQUIPMENT_RENTAL" },
+        })
+          .sort({ invoiceDate: -1, createdAt: -1 })
+          .limit(5)
+          .select("invoiceNumber invoiceDate customerSnapshot isWalkIn grandTotal outstandingAmount")
           .lean()
       : Promise.resolve([]),
   ]);
@@ -413,6 +503,11 @@ export async function getDashboardData(params?: {
     },
     cards: {
       todaySales: permissions.sales && todaySalesAgg ? todaySalesAgg.totalSales : null,
+      todayInvoiceCount: permissions.sales && todaySalesAgg ? todaySalesAgg.invoiceCount : null,
+      todayOutstanding: permissions.sales && todaySalesAgg ? todaySalesAgg.outstandingAmount : null,
+      periodSales: permissions.sales && periodSalesAgg ? periodSalesAgg.totalSales : null,
+      periodInvoiceCount: permissions.sales && periodSalesAgg ? periodSalesAgg.invoiceCount : null,
+      periodOutstanding: permissions.sales && periodSalesAgg ? periodSalesAgg.outstandingAmount : null,
       monthlySales: permissions.sales && monthlySalesAgg ? monthlySalesAgg.totalSales : null,
       retailStockByUnit: permissions.inventory && inventoryOverview ? inventoryOverview.stockByUnit || [] : null,
       retailActiveProducts: permissions.inventory && inventoryOverview ? inventoryOverview.totalActiveProducts : null,
@@ -498,5 +593,69 @@ export async function getDashboardData(params?: {
           }
         : null,
     recentActivity: activities.slice(0, 12),
+    unifiedKpis: {
+      salesAmount:
+        permissions.sales && periodProductSalesAgg
+          ? periodProductSalesAgg.totalSales
+          : null,
+      salesBills:
+        permissions.sales && periodProductSalesAgg
+          ? periodProductSalesAgg.invoiceCount
+          : null,
+      rentalCharges: permissions.rentals
+        ? round2(rentalReturnedAgg?.[0]?.totalCharges || 0)
+        : null,
+      rentalsIssued: permissions.rentals ? rentalIssuedCount : null,
+      rentalReturns: permissions.rentals
+        ? rentalReturnedAgg?.[0]?.count || 0
+        : null,
+      amountCollected:
+        permissions.sales && periodAllSalesAgg
+          ? round2(
+              periodAllSalesAgg.cashAmount +
+                periodAllSalesAgg.upiAmount +
+                Number(periodCustPayCollectedAgg?.[0]?.total || 0)
+            )
+          : null,
+      salesOutstanding: permissions.sales
+        ? round2(liveProductOutstandingAgg?.[0]?.total || 0)
+        : null,
+      rentalOutstanding: permissions.rentals
+        ? round2(liveRentalOutstandingAgg?.[0]?.total || 0)
+        : null,
+      retailStockByUnit:
+        permissions.inventory && inventoryOverview
+          ? inventoryOverview.stockByUnit || []
+          : null,
+      retailActiveProducts:
+        permissions.inventory && inventoryOverview
+          ? inventoryOverview.totalActiveProducts
+          : null,
+      activeRentals: permissions.rentals ? activeRentalsCount : null,
+    },
+    recentProductBills: permissions.sales
+      ? (recentProductBillsRaw as any[]).map((s) => ({
+          _id: s._id.toString(),
+          invoiceNumber: s.invoiceNumber,
+          invoiceDate: new Date(s.invoiceDate).toISOString(),
+          customerName: s.customerSnapshot?.name || "Walk-in Buyer",
+          isWalkIn: Boolean(s.isWalkIn),
+          grandTotal: round2(s.grandTotal || 0),
+          outstandingAmount: round2(s.outstandingAmount || 0),
+        }))
+      : [],
+    recentRentalActivity: permissions.rentals
+      ? (recentRentalsRaw as any[]).map((r) => ({
+          _id: r._id.toString(),
+          rentalNumber: r.rentalNumber,
+          customerName: r.customerName || "Customer",
+          status: r.status as "ACTIVE" | "RETURNED",
+          itemCount: Array.isArray(r.items) && r.items.length > 0 ? r.items.length : 1,
+          amount: round2(r.status === "RETURNED" ? r.totalAmount || 0 : r.dailyRate || 0),
+          timestamp: new Date(
+            r.status === "RETURNED" && r.returnDate ? r.returnDate : r.issueDate
+          ).toISOString(),
+        }))
+      : [],
   };
 }

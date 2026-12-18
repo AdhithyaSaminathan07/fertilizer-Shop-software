@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Sprout, Building2, ShieldCheck, ChevronDown } from "lucide-react";
+import { X, Building2, ShieldCheck, ChevronDown } from "lucide-react";
 import { NAV_ITEMS } from "./sidebar";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -79,8 +79,12 @@ export function MobileDrawer({ open, onClose }: MobileDrawerProps) {
             {/* Drawer Header */}
             <div className="flex h-16 shrink-0 items-center justify-between px-4 border-b border-slate-100">
               <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#176B3A] to-[#2E9D59] text-white shadow-md shadow-[#176B3A]/20">
-                  <Sprout className="h-5 w-5" />
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white border border-emerald-200/80 p-0.5 shadow-xs overflow-hidden">
+                  <img
+                    src="/assets/icon-192.png"
+                    alt="KASI Agri Agencies"
+                    className="h-full w-full object-contain"
+                  />
                 </div>
                 <div>
                   <h2 className="text-sm font-bold text-slate-900 leading-tight">

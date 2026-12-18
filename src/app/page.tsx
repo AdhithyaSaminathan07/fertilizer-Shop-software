@@ -1,38 +1,56 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   TrendingUp,
-  Receipt,
   Package,
-  Users,
-  Wallet,
-  Building2,
-  Landmark,
   AlertTriangle,
   RefreshCw,
-  Clock,
   ArrowRight,
-  Coins,
+  Home,
+  Receipt,
   Calendar,
+  Wrench,
+  RotateCcw,
+  IndianRupee,
+  Clock,
+  FileText,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
+import { getKolkataTodayYmd, formatDDMMYYYY } from "@/lib/date-periods";
 
-type PeriodKey = "TODAY" | "THIS_WEEK" | "THIS_MONTH" | "CUSTOM";
+type UrlPeriod = "today" | "week" | "month" | "custom";
 
-interface SalesBucket {
-  totalSales: number;
-  invoiceCount: number;
-  cashAmount: number;
-  upiAmount: number;
-  creditAmount: number;
-  advanceApplied: number;
+interface UnitStock {
+  unit: string;
+  totalQuantity: number;
+  productCount: number;
+}
+
+interface RecentProductBill {
+  _id: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  customerName: string;
+  isWalkIn: boolean;
+  grandTotal: number;
+  outstandingAmount: number;
+}
+
+interface RecentRentalItem {
+  _id: string;
+  rentalNumber: string;
+  customerName: string;
+  status: "ACTIVE" | "RETURNED";
+  itemCount: number;
+  amount: number;
+  timestamp: string;
 }
 
 interface DashboardPayload {
@@ -43,323 +61,395 @@ interface DashboardPayload {
   permissions: {
     sales: boolean;
     inventory: boolean;
-    customers: boolean;
-    suppliers: boolean;
-    purchases: boolean;
-    expenses: boolean;
-    cashbook: boolean;
     rentals: boolean;
+    customers: boolean;
+    cashbook: boolean;
   };
   dateRange: {
-    period: PeriodKey;
+    period: string;
     startDate: string;
     endDate: string;
   };
-  cards: {
-    todaySales: number | null;
-    monthlySales: number | null;
-    retailStockByUnit: Array<{ unit: string; totalQuantity: number; productCount: number }> | null;
+  unifiedKpis: {
+    salesAmount: number | null;
+    salesBills: number | null;
+    rentalCharges: number | null;
+    rentalsIssued: number | null;
+    rentalReturns: number | null;
+    amountCollected: number | null;
+    salesOutstanding: number | null;
+    rentalOutstanding: number | null;
+    retailStockByUnit: UnitStock[] | null;
     retailActiveProducts: number | null;
-    customerOutstandingBalance: number | null;
-    customerAvailableAdvance: number | null;
-    supplierOutstandingBalance: number | null;
-    todayExpenses: number | null;
-    cashbookBalance: number | null;
+    activeRentals: number | null;
   };
-  salesOverview: {
-    daily: SalesBucket;
-    weekly: SalesBucket;
-    monthly: SalesBucket;
-    selectedPeriod: SalesBucket;
-  } | null;
-  inventoryOverview: {
-    totalActiveProducts: number;
-    lowStockCount: number;
-    outOfStockCount: number;
-    nearExpiryBatchesCount: number;
-    expiredBatchesCount: number;
-    totalInventoryValuation: number;
-    stockByUnit: Array<{ unit: string; totalQuantity: number; productCount: number }>;
-  } | null;
-  customerOverview: {
-    totalCustomers: number;
-    activeCustomers: number;
-    outstandingBalance: number;
-    availableAdvance: number;
-  } | null;
-  supplierOverview: {
-    totalSuppliers: number | null;
-    activeSuppliers: number | null;
-    outstandingBalance: number | null;
-    pendingReceiptsCount: number | null;
-    recentPurchases: Array<{
-      id: string;
-      purchaseNumber: string;
-      supplierName: string;
-      grandTotal: number;
-      status: string;
-      purchaseDate: string;
-    }>;
-  } | null;
-  cashbookOverview: {
-    cashBalance: number;
-    upiBalance: number;
-    bankBalance: number;
-    totalBalance: number;
-    todayInflow: number;
-    todayOutflow: number;
-    todayExpenses: number;
-    periodInflow: number;
-    periodOutflow: number;
-    periodExpenses: number;
-    recentTransactions: Array<{
-      id: string;
-      date: string;
-      reference: string;
-      description: string;
-      paymentMethod: string;
-      inflow: number;
-      outflow: number;
-    }>;
-  } | null;
-  recentActivity: Array<{
-    id: string;
-    type:
-      | "SALE"
-      | "CUSTOMER_PAYMENT"
-      | "ADVANCE_DEPOSIT"
-      | "PURCHASE"
-      | "SUPPLIER_PAYMENT"
-      | "EXPENSE"
-      | "RENTAL";
-    label: string;
-    title: string;
-    subtitle: string;
-    amount: number;
-    timestamp: string;
-    href: string;
-  }>;
+  recentProductBills: RecentProductBill[];
+  recentRentalActivity: RecentRentalItem[];
 }
 
-function formatINR(value: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
+const YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidYmd(val: string | null): val is string {
+  if (!val || !YMD_REGEX.test(val)) return false;
+  const [y, m, d] = val.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function parseUrlPeriod(searchParams: ReturnType<typeof useSearchParams>): {
+  period: UrlPeriod;
+  from: string;
+  to: string;
+} {
+  const raw = (searchParams.get("period") || "today").toLowerCase();
+  const fromParam = searchParams.get("from");
+  const toParam = searchParams.get("to");
+
+  if (
+    raw === "custom" &&
+    isValidYmd(fromParam) &&
+    isValidYmd(toParam) &&
+    fromParam <= toParam
+  ) {
+    return { period: "custom", from: fromParam, to: toParam };
+  }
+  if (raw === "week") {
+    return { period: "week", from: "", to: "" };
+  }
+  if (raw === "month") {
+    return { period: "month", from: "", to: "" };
+  }
+  return { period: "today", from: "", to: "" };
+}
+
+function formatInr(amount: number | null | undefined, compact = false): string {
+  const num = Number(amount || 0);
+  if (compact) {
+    return `₹${num.toLocaleString("en-IN", {
+      maximumFractionDigits: 0,
+    })}`;
+  }
+  return `₹${num.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(value || 0);
+  })}`;
 }
 
-function formatDateIST(value?: string | null): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  }).format(d);
-}
-
-function formatTimeIST(value?: string | null): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
+function formatDateTimeIst(iso: string): string {
   return new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,
-  }).format(d);
+  }).format(new Date(iso));
 }
 
-export default function DashboardPage() {
+function getPaymentStatus(bill: RecentProductBill): {
+  label: "Paid" | "Partially Paid" | "Credit";
+  variant: "success" | "warning" | "danger";
+} {
+  const outstanding = Number(bill.outstandingAmount || 0);
+  const total = Number(bill.grandTotal || 0);
+  if (outstanding <= 0.009) {
+    return { label: "Paid", variant: "success" };
+  }
+  if (outstanding < total) {
+    return { label: "Partially Paid", variant: "warning" };
+  }
+  return { label: "Credit", variant: "danger" };
+}
+
+function DashboardContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const todayYmd = useMemo(() => getKolkataTodayYmd(), []);
+
+  const activeFilter = useMemo(() => parseUrlPeriod(searchParams), [searchParams]);
+
+  const [customEditorOpen, setCustomEditorOpen] = useState<boolean>(false);
+  const [draftFrom, setDraftFrom] = useState<string>(activeFilter.from || todayYmd);
+  const [draftTo, setDraftTo] = useState<string>(activeFilter.to || todayYmd);
+  const [customError, setCustomError] = useState<string>("");
+
   const [data, setData] = useState<DashboardPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [period, setPeriod] = useState<PeriodKey>("TODAY");
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
+  useEffect(() => {
+    if (activeFilter.period === "custom") {
+      setDraftFrom(activeFilter.from);
+      setDraftTo(activeFilter.to);
+    }
+  }, [activeFilter]);
 
-  const loadDashboard = useCallback(
-    async (opts?: { period?: PeriodKey; from?: string; to?: string }) => {
-      const targetPeriod = opts?.period ?? period;
-      const targetFrom = opts?.from ?? fromDate;
-      const targetTo = opts?.to ?? toDate;
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const apiPeriod =
+        activeFilter.period === "week"
+          ? "THIS_WEEK"
+          : activeFilter.period === "month"
+          ? "THIS_MONTH"
+          : activeFilter.period === "custom"
+          ? "CUSTOM"
+          : "TODAY";
 
-      setLoading(true);
-      setError(null);
-      try {
-        const params = new URLSearchParams({ period: targetPeriod });
-        if (targetPeriod === "CUSTOM" && targetFrom && targetTo) {
-          params.set("fromDate", targetFrom);
-          params.set("toDate", targetTo);
-        }
-
-        const dashRes = await fetch(`/api/dashboard?${params.toString()}`, {
-          cache: "no-store",
-        });
-        const dashJson = await dashRes.json();
-        if (!dashRes.ok || !dashJson.success) {
-          throw new Error(dashJson.error || "Failed to load dashboard data");
-        }
-        setData(dashJson.data);
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Failed to load dashboard"
-        );
-      } finally {
-        setLoading(false);
+      const params = new URLSearchParams({ period: apiPeriod });
+      if (activeFilter.period === "custom") {
+        params.set("fromDate", activeFilter.from);
+        params.set("toDate", activeFilter.to);
       }
-    },
-    [period, fromDate, toDate]
-  );
+
+      const res = await fetch(`/api/dashboard?${params.toString()}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to load dashboard data");
+      }
+      setData(json.data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load dashboard");
+    } finally {
+      setLoading(false);
+    }
+  }, [activeFilter]);
 
   useEffect(() => {
-    loadDashboard({ period: "TODAY" });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    loadDashboard();
+  }, [loadDashboard]);
 
-  const handlePeriodClick = (next: PeriodKey) => {
-    setPeriod(next);
-    if (next !== "CUSTOM") {
-      loadDashboard({ period: next });
+  const handleSelectPeriod = (next: UrlPeriod) => {
+    if (next === "custom") {
+      setCustomError("");
+      setDraftFrom(activeFilter.from || data?.dateRange?.startDate || todayYmd);
+      setDraftTo(activeFilter.to || data?.dateRange?.endDate || todayYmd);
+      setCustomEditorOpen((prev) => !prev);
+      return;
     }
+    setCustomEditorOpen(false);
+    setCustomError("");
+    router.push(`/?period=${next}`, { scroll: false });
   };
 
   const handleApplyCustom = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fromDate || !toDate) return;
-    loadDashboard({ period: "CUSTOM", from: fromDate, to: toDate });
+    if (!isValidYmd(draftFrom) || !isValidYmd(draftTo)) {
+      setCustomError("Please select valid From and To dates.");
+      return;
+    }
+    if (draftTo < draftFrom) {
+      setCustomError("End date cannot be earlier than start date.");
+      return;
+    }
+    setCustomError("");
+    setCustomEditorOpen(false);
+    router.push(`/?period=custom&from=${draftFrom}&to=${draftTo}`, {
+      scroll: false,
+    });
   };
 
-  const stockSummaryText = useMemo(() => {
-    const units = data?.cards.retailStockByUnit || [];
-    const nonZero = units.filter((u) => u.totalQuantity > 0);
-    if (nonZero.length === 0) return "0 units";
-    return nonZero
-      .slice(0, 3)
-      .map((u) => `${u.totalQuantity} ${u.unit}`)
-      .join(" • ");
-  }, [data]);
+  const kpis = data?.unifiedKpis;
+  const nonZeroUnits = (kpis?.retailStockByUnit || []).filter(
+    (u) => u.totalQuantity > 0
+  );
+
+  const hasAnyCard = Boolean(
+    kpis &&
+      (kpis.salesAmount !== null ||
+        kpis.rentalCharges !== null ||
+        kpis.retailStockByUnit !== null ||
+        kpis.activeRentals !== null)
+  );
+
+  const selectedRangeText =
+    activeFilter.period === "custom"
+      ? `${formatDDMMYYYY(activeFilter.from)} – ${formatDDMMYYYY(activeFilter.to)}`
+      : data?.dateRange
+      ? data.dateRange.startDate === data.dateRange.endDate
+        ? formatDDMMYYYY(data.dateRange.startDate)
+        : `${formatDDMMYYYY(data.dateRange.startDate)} – ${formatDDMMYYYY(data.dateRange.endDate)}`
+      : "";
 
   return (
-    <div className="space-y-4 pb-6 min-w-0">
+    <div className="space-y-3.5 pb-4 min-w-0">
+      {/* Breadcrumb */}
+      <nav
+        aria-label="Breadcrumb"
+        className="flex items-center gap-1.5 text-xs text-slate-500"
+      >
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-[#176B3A] transition-colors"
+        >
+          <Home className="h-3.5 w-3.5" />
+          <span>Home</span>
+        </Link>
+        <span className="text-slate-400" aria-hidden="true">
+          /
+        </span>
+        <span className="font-semibold text-[#176B3A]" aria-current="page">
+          Dashboard
+        </span>
+      </nav>
+
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pb-3 border-b border-slate-200">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-              KASI Agri Agencies Dashboard
-            </h1>
-            {data?.business.financialYear && (
-              <Badge className="bg-emerald-50 text-[#176B3A] border border-emerald-200">
-                FY {data.business.financialYear}
-              </Badge>
-            )}
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-slate-900">
+            KASI Agri Agencies Dashboard
+          </h1>
+          {data?.business.financialYear && (
+            <Badge className="bg-emerald-50 text-[#176B3A] border border-emerald-200">
+              FY {data.business.financialYear}
+            </Badge>
+          )}
         </div>
 
-        {/* Date Range Selector + Refresh */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 gap-0.5">
-            {(
-              [
-                { key: "TODAY", label: "Today" },
-                { key: "THIS_WEEK", label: "This Week" },
-                { key: "THIS_MONTH", label: "This Month" },
-                { key: "CUSTOM", label: "Custom" },
-              ] as const
-            ).map((p) => (
-              <button
-                key={p.key}
-                type="button"
-                onClick={() => handlePeriodClick(p.key)}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors ${
-                  period === p.key
-                    ? "bg-[#176B3A] text-white"
-                    : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => loadDashboard()}
-            disabled={loading}
-            title="Refresh dashboard"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
-            />
-          </Button>
-        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={loadDashboard}
+          disabled={loading}
+          leftIcon={
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+          }
+          title="Refresh dashboard"
+        >
+          Refresh
+        </Button>
       </div>
 
-      {/* Custom Date Range */}
-      {period === "CUSTOM" && (
-        <Card className="p-3 border-slate-200 bg-white">
-          <form
-            onSubmit={handleApplyCustom}
-            className="flex flex-wrap items-end gap-3"
-          >
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-slate-600">
-                From Date
-              </label>
-              <Input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                required
-                className="h-9 w-40"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-slate-600">
-                To Date
-              </label>
-              <Input
-                type="date"
-                value={toDate}
-                min={fromDate || undefined}
-                onChange={(e) => setToDate(e.target.value)}
-                required
-                className="h-9 w-40"
-              />
-            </div>
-            <Button
-              type="submit"
-              size="sm"
-              className="bg-[#176B3A] hover:bg-[#12552e] text-white h-9"
+      {/* Shared Date Filter Row */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full py-0.5">
+            {(
+              [
+                { key: "today", label: "Today" },
+                { key: "week", label: "This Week" },
+                { key: "month", label: "This Month" },
+                { key: "custom", label: "Custom" },
+              ] as const
+            ).map((opt) => {
+              const isSelected = activeFilter.period === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => handleSelectPeriod(opt.key)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors min-h-[32px] inline-flex items-center gap-1.5 ${
+                    isSelected
+                      ? "bg-[#176B3A] text-white shadow-2xs"
+                      : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {opt.key === "custom" && <Calendar className="h-3.5 w-3.5" />}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedRangeText && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-medium text-[#176B3A]">
+              <Calendar className="h-3 w-3" />
+              {selectedRangeText}
+            </span>
+          )}
+        </div>
+
+        {/* Custom Date Range Picker */}
+        {customEditorOpen && (
+          <Card className="p-3 border border-emerald-200 bg-white shadow-xs">
+            <form
+              onSubmit={handleApplyCustom}
+              className="flex flex-col sm:flex-row sm:items-end gap-2.5"
             >
-              <Calendar className="h-3.5 w-3.5 mr-1.5" />
-              Apply Range
-            </Button>
-          </form>
-        </Card>
-      )}
+              <div className="grid grid-cols-2 gap-2.5 flex-1 sm:max-w-md">
+                <div>
+                  <label
+                    htmlFor="dash-from-date"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    From Date
+                  </label>
+                  <input
+                    id="dash-from-date"
+                    type="date"
+                    max={todayYmd}
+                    value={draftFrom}
+                    onChange={(e) => {
+                      const nextFrom = e.target.value;
+                      setDraftFrom(nextFrom);
+                      if (draftTo && nextFrom && draftTo < nextFrom) {
+                        setDraftTo(nextFrom);
+                      }
+                      setCustomError("");
+                    }}
+                    className="w-full h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="dash-to-date"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    To Date
+                  </label>
+                  <input
+                    id="dash-to-date"
+                    type="date"
+                    min={draftFrom || undefined}
+                    max={todayYmd}
+                    value={draftTo}
+                    onChange={(e) => {
+                      setDraftTo(e.target.value);
+                      setCustomError("");
+                    }}
+                    className="w-full h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Button type="submit" variant="primary" size="sm">
+                  Apply
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setCustomEditorOpen(false);
+                    setCustomError("");
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
+            {customError && (
+              <p className="text-xs text-rose-600 font-medium mt-2">{customError}</p>
+            )}
+          </Card>
+        )}
+      </div>
 
       {/* Error State */}
       {error && (
-        <Card className="p-4 border-red-200 bg-red-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm text-red-800">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
-            <span>{error}</span>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => loadDashboard()}
-            className="bg-white border-red-200 text-red-700"
-          >
+        <Card className="p-4 border-rose-200 bg-rose-50 text-rose-800 text-sm flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <Button variant="outline" size="sm" onClick={loadDashboard}>
             Retry
           </Button>
         </Card>
@@ -368,567 +458,344 @@ export default function DashboardPage() {
       {/* Loading Skeleton */}
       {loading && !data ? (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Card key={i} className="p-3.5 border-slate-200 bg-white">
-                <Skeleton className="h-3.5 w-24 mb-2" />
-                <Skeleton className="h-6 w-28" />
-              </Card>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <Skeleton
+                key={idx}
+                className={`h-20 sm:h-24 rounded-2xl ${
+                  idx === 4 ? "col-span-2 sm:col-span-1" : ""
+                }`}
+              />
             ))}
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <Skeleton className="h-48 w-full rounded-xl" />
-            <Skeleton className="h-48 w-full rounded-xl" />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            <Skeleton className="h-56 rounded-2xl" />
+            <Skeleton className="h-56 rounded-2xl" />
           </div>
         </div>
-      ) : data ? (
-        <>
-          {/* 8 Essential KPI Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {data.cards.todaySales !== null && data.salesOverview && (
-              <Card className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Today&apos;s Sales</span>
-                  <TrendingUp className="h-4 w-4 text-[#176B3A] shrink-0" />
-                </div>
-                <p className="text-lg sm:text-xl font-bold text-slate-900 mt-1.5 tabular-nums truncate">
-                  {formatINR(data.cards.todaySales)}
-                </p>
-              </Card>
+      ) : data && !hasAnyCard ? (
+        <EmptyState
+          icon={<AlertTriangle className="h-6 w-6" />}
+          title="No dashboard sections available"
+          description="Your account does not currently have permission to view sales, rental, or inventory summaries."
+        />
+      ) : data && kpis ? (
+        <div className="space-y-4">
+          {/* 5 Compact KPI Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 items-stretch">
+            {/* 1. Sales */}
+            {kpis.salesAmount !== null && (
+              <Link href="/reports/daily-bills" className="group block min-w-0">
+                <Card className="h-full p-2.5 sm:p-3 border border-emerald-200/80 bg-white shadow-2xs hover:border-[#176B3A]/50 hover:shadow-sm transition-all flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                      Sales
+                    </span>
+                    <div className="h-6 w-6 rounded-md bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+                      <TrendingUp className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-base sm:text-lg font-extrabold text-slate-900 tabular-nums truncate leading-tight">
+                      {formatInr(kpis.salesAmount, true)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {kpis.salesBills ?? 0}{" "}
+                      {(kpis.salesBills ?? 0) === 1 ? "bill" : "bills"}
+                    </p>
+                  </div>
+                </Card>
+              </Link>
             )}
 
-            {data.cards.monthlySales !== null && data.salesOverview && (
-              <Card className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Monthly Sales</span>
-                  <Receipt className="h-4 w-4 text-[#176B3A] shrink-0" />
-                </div>
-                <p className="text-lg sm:text-xl font-bold text-slate-900 mt-1.5 tabular-nums truncate">
-                  {formatINR(data.cards.monthlySales)}
-                </p>
-              </Card>
+            {/* 2. Rentals */}
+            {kpis.rentalCharges !== null && (
+              <Link href="/rentals" className="group block min-w-0">
+                <Card className="h-full p-2.5 sm:p-3 border border-emerald-200/80 bg-white shadow-2xs hover:border-[#176B3A]/50 hover:shadow-sm transition-all flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                      Rentals
+                    </span>
+                    <div className="h-6 w-6 rounded-md bg-[#EAF5EE] text-[#2E9D59] flex items-center justify-center shrink-0">
+                      <Wrench className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-base sm:text-lg font-extrabold text-[#176B3A] tabular-nums truncate leading-tight">
+                      {formatInr(kpis.rentalCharges, true)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {kpis.rentalsIssued ?? 0} issued • {kpis.rentalReturns ?? 0} returned
+                    </p>
+                  </div>
+                </Card>
+              </Link>
             )}
 
-            {data.cards.retailStockByUnit !== null && (
-              <Card className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Retail Shop Stock</span>
-                  <Package className="h-4 w-4 text-[#176B3A] shrink-0" />
-                </div>
-                <p className="text-sm sm:text-base font-bold text-slate-900 mt-1.5 leading-snug">
-                  {stockSummaryText}
-                </p>
-              </Card>
+            {/* 3. Total Outstanding */}
+            {(kpis.salesOutstanding !== null || kpis.rentalOutstanding !== null) && (
+              <Link href="/customers" className="group block min-w-0">
+                <Card className="h-full p-2.5 sm:p-3 border border-amber-200/80 bg-white shadow-2xs hover:border-amber-400 hover:shadow-sm transition-all flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                      Total Outstanding
+                    </span>
+                    <div className="h-6 w-6 rounded-md bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-base sm:text-lg font-extrabold text-amber-700 tabular-nums truncate leading-tight">
+                      {formatInr(
+                        (kpis.salesOutstanding ?? 0) + (kpis.rentalOutstanding ?? 0),
+                        true
+                      )}
+                    </p>
+                    <p className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 truncate">
+                      {[
+                        kpis.salesOutstanding !== null
+                          ? `Sales ${formatInr(kpis.salesOutstanding, true)}`
+                          : null,
+                        kpis.rentalOutstanding !== null
+                          ? `Rental ${formatInr(kpis.rentalOutstanding, true)}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" • ")}
+                    </p>
+                  </div>
+                </Card>
+              </Link>
             )}
 
-            {data.cards.customerOutstandingBalance !== null && (
-              <Card className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Customer Outstanding Balance</span>
-                  <Users className="h-4 w-4 text-amber-600 shrink-0" />
-                </div>
-                <p
-                  className={`text-lg sm:text-xl font-bold mt-1.5 tabular-nums truncate ${
-                    data.cards.customerOutstandingBalance > 0
-                      ? "text-amber-700"
-                      : "text-slate-900"
-                  }`}
-                >
-                  {formatINR(data.cards.customerOutstandingBalance)}
-                </p>
-              </Card>
+            {/* 4. Retail Stock */}
+            {kpis.retailStockByUnit !== null && (
+              <Link href="/inventory" className="group block min-w-0">
+                <Card className="h-full p-2.5 sm:p-3 border border-slate-200 bg-white shadow-2xs hover:border-[#176B3A]/50 hover:shadow-sm transition-all flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                      Retail Stock
+                    </span>
+                    <div className="h-6 w-6 rounded-md bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+                      <Package className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+                  <div>
+                    {nonZeroUnits.length === 0 ? (
+                      <p className="text-sm font-bold text-slate-900">0 units</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1">
+                        {nonZeroUnits.slice(0, 3).map((u) => (
+                          <span
+                            key={u.unit}
+                            className="inline-flex items-baseline gap-0.5 rounded border border-emerald-200/80 bg-emerald-50/70 px-1.5 py-0.5 text-[11px] font-bold text-slate-900 tabular-nums"
+                          >
+                            {u.totalQuantity.toLocaleString("en-IN")}
+                            <span className="text-[9px] font-semibold text-[#176B3A]">
+                              {u.unit}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {kpis.retailActiveProducts ?? 0} active products
+                    </p>
+                  </div>
+                </Card>
+              </Link>
             )}
 
-            {data.cards.customerAvailableAdvance !== null && (
-              <Card className="p-3.5 border-emerald-200 bg-emerald-50/40 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-[#176B3A] font-medium">
-                  <span>Customer Available Advance</span>
-                  <Wallet className="h-4 w-4 text-[#176B3A] shrink-0" />
-                </div>
-                <p className="text-lg sm:text-xl font-bold text-[#176B3A] mt-1.5 tabular-nums truncate">
-                  {formatINR(data.cards.customerAvailableAdvance)}
-                </p>
-              </Card>
-            )}
-
-            {data.cards.supplierOutstandingBalance !== null && (
-              <Card className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Supplier Outstanding Balance</span>
-                  <Building2 className="h-4 w-4 text-slate-500 shrink-0" />
-                </div>
-                <p className="text-lg sm:text-xl font-bold text-slate-900 mt-1.5 tabular-nums truncate">
-                  {formatINR(data.cards.supplierOutstandingBalance)}
-                </p>
-              </Card>
-            )}
-
-            {data.cards.todayExpenses !== null && (
-              <Card className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Today&apos;s Expenses</span>
-                  <Coins className="h-4 w-4 text-rose-600 shrink-0" />
-                </div>
-                <p className="text-lg sm:text-xl font-bold text-slate-900 mt-1.5 tabular-nums truncate">
-                  {formatINR(data.cards.todayExpenses)}
-                </p>
-              </Card>
-            )}
-
-            {data.cards.cashbookBalance !== null && (
-              <Card className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Cashbook Balance</span>
-                  <Landmark className="h-4 w-4 text-[#176B3A] shrink-0" />
-                </div>
-                <p className="text-lg sm:text-xl font-bold text-[#176B3A] mt-1.5 tabular-nums truncate">
-                  {formatINR(data.cards.cashbookBalance)}
-                </p>
-              </Card>
+            {/* 5. Active Rentals (Full width on mobile) */}
+            {kpis.activeRentals !== null && (
+              <Link
+                href="/rentals"
+                className="group block min-w-0 col-span-2 sm:col-span-1"
+              >
+                <Card className="h-full p-2.5 sm:p-3 border border-slate-200 bg-white shadow-2xs hover:border-[#176B3A]/50 hover:shadow-sm transition-all flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                      Active Rentals
+                    </span>
+                    <div className="h-6 w-6 rounded-md bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                      <Clock className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-base sm:text-lg font-extrabold text-amber-700 tabular-nums leading-tight">
+                      {kpis.activeRentals}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      Currently with customers
+                    </p>
+                  </div>
+                </Card>
+              </Link>
             )}
           </div>
 
-          {/* Row 1: Sales Overview & Inventory Overview */}
-          {(data.salesOverview || data.inventoryOverview) && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch">
-              {data.salesOverview && (
-                <Card className="p-4 border-slate-200 bg-white flex flex-col justify-between gap-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <h2 className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
+          {/* Two Compact Recent Activity Groups */}
+          {(data.permissions.sales || data.permissions.rentals) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              {/* Group 1: Recent Bills */}
+              {data.permissions.sales && (
+                <Card className="border border-slate-200/90 bg-white shadow-xs overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
                       <Receipt className="h-4 w-4 text-[#176B3A]" />
-                      Sales Overview
-                    </h2>
+                      <h2 className="text-sm font-bold text-slate-900">
+                        Recent Bills
+                      </h2>
+                    </div>
                     <Link
-                      href="/billing"
-                      className="text-xs font-semibold text-[#176B3A] hover:underline flex items-center gap-1"
+                      href="/reports/daily-bills"
+                      className="text-xs font-semibold text-[#176B3A] hover:underline inline-flex items-center gap-1"
                     >
-                      Billing
-                      <ArrowRight className="h-3.5 w-3.5" />
+                      View All <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div className="rounded-lg bg-slate-50 p-2.5 border border-slate-100">
-                      <span className="text-slate-500 block">Daily</span>
-                      <span className="text-sm font-bold text-slate-900 tabular-nums">
-                        {formatINR(data.salesOverview.daily.totalSales)}
-                      </span>
-                      <span className="text-[11px] text-slate-500 block">
-                        {data.salesOverview.daily.invoiceCount} bills
-                      </span>
+                  {data.recentProductBills.length === 0 ? (
+                    <div className="p-5 text-center text-xs text-slate-500">
+                      No completed product bills recorded yet.
                     </div>
-                    <div className="rounded-lg bg-slate-50 p-2.5 border border-slate-100">
-                      <span className="text-slate-500 block">Weekly</span>
-                      <span className="text-sm font-bold text-slate-900 tabular-nums">
-                        {formatINR(data.salesOverview.weekly.totalSales)}
-                      </span>
-                      <span className="text-[11px] text-slate-500 block">
-                        {data.salesOverview.weekly.invoiceCount} bills
-                      </span>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 p-2.5 border border-slate-100">
-                      <span className="text-slate-500 block">Monthly</span>
-                      <span className="text-sm font-bold text-slate-900 tabular-nums">
-                        {formatINR(data.salesOverview.monthly.totalSales)}
-                      </span>
-                      <span className="text-[11px] text-slate-500 block">
-                        {data.salesOverview.monthly.invoiceCount} bills
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between font-semibold text-slate-800">
-                      <span>
-                        Period Breakdown (
-                        {data.salesOverview.selectedPeriod.invoiceCount}{" "}
-                        invoices)
-                      </span>
-                      <span className="text-[#176B3A] tabular-nums">
-                        {formatINR(data.salesOverview.selectedPeriod.totalSales)}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                      <div>
-                        <span className="text-slate-500 block">Cash</span>
-                        <strong className="tabular-nums">
-                          {formatINR(
-                            data.salesOverview.selectedPeriod.cashAmount
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">UPI</span>
-                        <strong className="tabular-nums">
-                          {formatINR(
-                            data.salesOverview.selectedPeriod.upiAmount
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">Credit</span>
-                        <strong className="text-amber-700 tabular-nums">
-                          {formatINR(
-                            data.salesOverview.selectedPeriod.creditAmount
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">
-                          Advance Used
-                        </span>
-                        <strong className="text-[#176B3A] tabular-nums">
-                          {formatINR(
-                            data.salesOverview.selectedPeriod.advanceApplied
-                          )}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-                </Card>
-              )}
-
-              {data.inventoryOverview && (
-                <Card className="p-4 border-slate-200 bg-white flex flex-col justify-between gap-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <h2 className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                      <Package className="h-4 w-4 text-[#176B3A]" />
-                      Inventory Overview
-                    </h2>
-                    <Link
-                      href="/inventory"
-                      className="text-xs font-semibold text-[#176B3A] hover:underline flex items-center gap-1"
-                    >
-                      Inventory
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <div className="rounded-lg bg-slate-50 p-2.5 border border-slate-100">
-                      <span className="text-slate-500 block">
-                        Active Products
-                      </span>
-                      <span className="text-base font-bold text-slate-900">
-                        {data.inventoryOverview.totalActiveProducts}
-                      </span>
-                    </div>
-                    <div className="rounded-lg bg-amber-50/70 p-2.5 border border-amber-200">
-                      <span className="text-amber-800 block">Low Stock</span>
-                      <span className="text-base font-bold text-amber-800">
-                        {data.inventoryOverview.lowStockCount}
-                      </span>
-                    </div>
-                    <div className="rounded-lg bg-red-50/70 p-2.5 border border-red-200">
-                      <span className="text-red-800 block">Out of Stock</span>
-                      <span className="text-base font-bold text-red-800">
-                        {data.inventoryOverview.outOfStockCount}
-                      </span>
-                    </div>
-                    <div className="rounded-lg bg-amber-50/70 p-2.5 border border-amber-200">
-                      <span className="text-amber-800 block">
-                        Expiring / Expired
-                      </span>
-                      <span className="text-base font-bold text-amber-800">
-                        {data.inventoryOverview.nearExpiryBatchesCount} /{" "}
-                        {data.inventoryOverview.expiredBatchesCount}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <p className="text-xs font-semibold text-slate-700">
-                      Retail Stock Availability
-                    </p>
-                    {data.inventoryOverview.stockByUnit.length === 0 ? (
-                      <p className="text-xs text-slate-500">
-                        No active inventory stock recorded.
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-1.5">
-                        {data.inventoryOverview.stockByUnit.map((u) => (
-                          <div
-                            key={u.unit}
-                            className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs"
-                          >
-                            <strong className="text-slate-900">
-                              {u.totalQuantity} {u.unit}
-                            </strong>{" "}
-                            <span className="text-slate-500">
-                              ({u.productCount} items)
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </Card>
-              )}
-            </div>
-          )}
-
-          {/* Row 2: Customer, Supplier, Cashbook Overviews */}
-          {(data.customerOverview ||
-            data.supplierOverview ||
-            data.cashbookOverview) && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-stretch">
-              {data.customerOverview && (
-                <Card className="p-4 border-slate-200 bg-white space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <h2 className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                      <Users className="h-4 w-4 text-[#176B3A]" />
-                      Customer Overview
-                    </h2>
-                    <Link
-                      href="/customers"
-                      className="text-xs font-semibold text-[#176B3A] hover:underline"
-                    >
-                      Customers →
-                    </Link>
-                  </div>
-                  <dl className="space-y-1.5 text-xs">
-                    <div className="flex justify-between">
-                      <dt className="text-slate-500">Total Customers</dt>
-                      <dd className="font-semibold text-slate-900">
-                        {data.customerOverview.totalCustomers} (
-                        {data.customerOverview.activeCustomers} active)
-                      </dd>
-                    </div>
-                    <div className="flex justify-between">
-                      <dt className="text-slate-500">Outstanding Balance</dt>
-                      <dd className="font-bold text-amber-700 tabular-nums">
-                        {formatINR(data.customerOverview.outstandingBalance)}
-                      </dd>
-                    </div>
-                    <div className="flex justify-between">
-                      <dt className="text-slate-500">Available Advance</dt>
-                      <dd className="font-bold text-[#176B3A] tabular-nums">
-                        {formatINR(data.customerOverview.availableAdvance)}
-                      </dd>
-                    </div>
-                  </dl>
-                </Card>
-              )}
-
-              {data.supplierOverview && (
-                <Card className="p-4 border-slate-200 bg-white space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <h2 className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                      <Building2 className="h-4 w-4 text-[#176B3A]" />
-                      Supplier Overview
-                    </h2>
-                    <Link
-                      href="/purchases"
-                      className="text-xs font-semibold text-[#176B3A] hover:underline"
-                    >
-                      Purchases →
-                    </Link>
-                  </div>
-                  <dl className="space-y-1.5 text-xs">
-                    {data.supplierOverview.totalSuppliers !== null && (
-                      <div className="flex justify-between">
-                        <dt className="text-slate-500">Total Suppliers</dt>
-                        <dd className="font-semibold text-slate-900">
-                          {data.supplierOverview.totalSuppliers}
-                        </dd>
-                      </div>
-                    )}
-                    {data.supplierOverview.outstandingBalance !== null && (
-                      <div className="flex justify-between">
-                        <dt className="text-slate-500">Outstanding Payable</dt>
-                        <dd className="font-bold text-slate-900 tabular-nums">
-                          {formatINR(data.supplierOverview.outstandingBalance)}
-                        </dd>
-                      </div>
-                    )}
-                    {data.supplierOverview.pendingReceiptsCount !== null && (
-                      <div className="flex justify-between">
-                        <dt className="text-slate-500">
-                          Pending Goods Receipts
-                        </dt>
-                        <dd className="font-semibold text-amber-700">
-                          {data.supplierOverview.pendingReceiptsCount}
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
-                  {data.supplierOverview.recentPurchases.length > 0 && (
-                    <div className="border-t border-slate-100 pt-2 space-y-1 text-xs">
-                      <span className="font-semibold text-slate-600 block">
-                        Recent Purchases
-                      </span>
-                      {data.supplierOverview.recentPurchases
-                        .slice(0, 3)
-                        .map((p) => (
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {data.recentProductBills.map((bill) => {
+                        const payStatus = getPaymentStatus(bill);
+                        return (
                           <Link
-                            key={p.id}
-                            href={`/purchases/${p.id}`}
-                            className="flex justify-between hover:text-[#176B3A]"
+                            key={bill._id}
+                            href={`/billing/${bill._id}`}
+                            className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-emerald-50/40 transition-colors"
                           >
-                            <span className="truncate">
-                              {p.purchaseNumber} • {p.supplierName}
-                            </span>
-                            <span className="font-medium tabular-nums shrink-0 ml-2">
-                              {formatINR(p.grandTotal)}
-                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-bold text-[#176B3A]">
+                                  {bill.invoiceNumber}
+                                </span>
+                                <span className="text-[11px] text-slate-400">
+                                  {formatDateTimeIst(bill.invoiceDate)}
+                                </span>
+                              </div>
+                              <p className="text-xs font-medium text-slate-800 truncate mt-0.5">
+                                {bill.customerName}
+                              </p>
+                            </div>
+
+                            <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                              <span className="text-xs font-bold text-slate-900 tabular-nums">
+                                {formatInr(bill.grandTotal)}
+                              </span>
+                              <Badge variant={payStatus.variant} size="sm">
+                                {payStatus.label}
+                              </Badge>
+                            </div>
                           </Link>
-                        ))}
+                        );
+                      })}
                     </div>
                   )}
                 </Card>
               )}
 
-              {data.cashbookOverview && (
-                <Card className="p-4 border-slate-200 bg-white space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <h2 className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                      <Landmark className="h-4 w-4 text-[#176B3A]" />
-                      Cashbook Overview
-                    </h2>
+              {/* Group 2: Recent Rental Activity */}
+              {data.permissions.rentals && (
+                <Card className="border border-slate-200/90 bg-white shadow-xs overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Wrench className="h-4 w-4 text-[#176B3A]" />
+                      <h2 className="text-sm font-bold text-slate-900">
+                        Recent Rental Activity
+                      </h2>
+                    </div>
                     <Link
-                      href="/cashbook"
-                      className="text-xs font-semibold text-[#176B3A] hover:underline"
+                      href="/rentals"
+                      className="text-xs font-semibold text-[#176B3A] hover:underline inline-flex items-center gap-1"
                     >
-                      Cashbook →
+                      View All <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
                   </div>
-                  <dl className="space-y-1.5 text-xs">
-                    <div className="flex justify-between">
-                      <dt className="text-slate-500">Cash Balance</dt>
-                      <dd className="font-bold text-[#176B3A] tabular-nums">
-                        {formatINR(data.cashbookOverview.cashBalance)}
-                      </dd>
+
+                  {data.recentRentalActivity.length === 0 ? (
+                    <div className="p-5 text-center text-xs text-slate-500">
+                      No equipment rentals recorded yet.
                     </div>
-                    <div className="flex justify-between">
-                      <dt className="text-slate-500">
-                        {data.dateRange.period === "TODAY"
-                          ? "Today's Inflow"
-                          : `Period Inflow (${formatDateIST(
-                              data.dateRange.startDate
-                            )} – ${formatDateIST(data.dateRange.endDate)})`}
-                      </dt>
-                      <dd className="font-semibold text-emerald-700 tabular-nums">
-                        {formatINR(
-                          data.dateRange.period === "TODAY"
-                            ? data.cashbookOverview.todayInflow
-                            : data.cashbookOverview.periodInflow
-                        )}
-                      </dd>
-                    </div>
-                    <div className="flex justify-between">
-                      <dt className="text-slate-500">
-                        {data.dateRange.period === "TODAY"
-                          ? "Today's Outflow"
-                          : "Period Outflow"}
-                      </dt>
-                      <dd className="font-semibold text-rose-700 tabular-nums">
-                        {formatINR(
-                          data.dateRange.period === "TODAY"
-                            ? data.cashbookOverview.todayOutflow
-                            : data.cashbookOverview.periodOutflow
-                        )}
-                      </dd>
-                    </div>
-                    <div className="flex justify-between">
-                      <dt className="text-slate-500">
-                        {data.dateRange.period === "TODAY"
-                          ? "Today's Expenses"
-                          : "Period Expenses"}
-                      </dt>
-                      <dd className="font-semibold text-slate-900 tabular-nums">
-                        {formatINR(
-                          data.dateRange.period === "TODAY"
-                            ? data.cashbookOverview.todayExpenses
-                            : data.cashbookOverview.periodExpenses
-                        )}
-                      </dd>
-                    </div>
-                  </dl>
-                  {data.cashbookOverview.recentTransactions.length > 0 && (
-                    <div className="border-t border-slate-100 pt-2 space-y-1 text-xs">
-                      <span className="font-semibold text-slate-600 block">
-                        Recent Transactions
-                      </span>
-                      {data.cashbookOverview.recentTransactions
-                        .slice(0, 3)
-                        .map((t) => (
-                          <div
-                            key={t.id}
-                            className="flex justify-between gap-2"
-                          >
-                            <span className="truncate text-slate-700">
-                              {t.reference}
-                            </span>
-                            <span
-                              className={`font-medium tabular-nums shrink-0 ${
-                                t.inflow > 0
-                                  ? "text-emerald-700"
-                                  : "text-rose-700"
-                              }`}
-                            >
-                              {t.inflow > 0
-                                ? `+${formatINR(t.inflow)}`
-                                : `-${formatINR(t.outflow)}`}
-                            </span>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {data.recentRentalActivity.map((rnt) => (
+                        <Link
+                          key={rnt._id}
+                          href="/rentals"
+                          className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-emerald-50/40 transition-colors"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-[#176B3A]">
+                                {rnt.rentalNumber}
+                              </span>
+                              <span className="text-[11px] text-slate-400">
+                                {formatDateTimeIst(rnt.timestamp)}
+                              </span>
+                            </div>
+                            <p className="text-xs font-medium text-slate-800 truncate mt-0.5">
+                              {rnt.customerName} • {rnt.itemCount}{" "}
+                              {rnt.itemCount === 1 ? "item" : "items"}
+                            </p>
                           </div>
-                        ))}
+
+                          <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                            <span className="text-xs font-bold text-slate-900 tabular-nums">
+                              {formatInr(rnt.amount)}
+                              {rnt.status === "ACTIVE" ? "/day" : ""}
+                            </span>
+                            <Badge
+                              variant={
+                                rnt.status === "RETURNED" ? "success" : "warning"
+                              }
+                              size="sm"
+                            >
+                              {rnt.status === "RETURNED" ? "Returned" : "Active"}
+                            </Badge>
+                          </div>
+                        </Link>
+                      ))}
                     </div>
                   )}
                 </Card>
               )}
             </div>
           )}
-
-          {/* Recent Business Activity */}
-          <Card className="p-4 border-slate-200 bg-white space-y-2.5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <h2 className="text-sm sm:text-base font-semibold text-slate-900 flex items-center gap-2">
-                <Clock className="h-4 w-4 text-[#176B3A]" />
-                Recent Business Activity
-              </h2>
-            </div>
-
-            {data.recentActivity.length === 0 ? (
-              <EmptyState
-                icon={<Clock className="h-7 w-7 text-slate-400" />}
-                title="No recent activity"
-                description="Sales, purchases, payments, expenses, and rentals will appear here."
-              />
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {data.recentActivity.map((act) => (
-                  <Link
-                    key={act.id}
-                    href={act.href}
-                    className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 hover:bg-slate-50/70 px-2 -mx-2 rounded-lg transition-colors"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px]">
-                          {act.label}
-                        </Badge>
-                        <span className="font-semibold text-sm text-slate-900 truncate">
-                          {act.title}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 truncate">
-                        {act.subtitle} • {formatDateIST(act.timestamp)}{" "}
-                        {formatTimeIST(act.timestamp)}
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                      <span className="text-sm font-bold text-slate-900 tabular-nums">
-                        {formatINR(act.amount)}
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </Card>
-        </>
+        </div>
       ) : null}
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-10 w-64 rounded-lg" />
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <Skeleton
+                key={idx}
+                className={`h-20 sm:h-24 rounded-2xl ${
+                  idx === 4 ? "col-span-2 sm:col-span-1" : ""
+                }`}
+              />
+            ))}
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            <Skeleton className="h-56 rounded-2xl" />
+            <Skeleton className="h-56 rounded-2xl" />
+          </div>
+        </div>
+      }
+    >
+      <DashboardContent />
+    </Suspense>
   );
 }

@@ -12,6 +12,11 @@ export const metadata: Metadata = {
     statusBarStyle: "default",
   },
   icons: {
+    icon: [
+      { url: "/assets/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/assets/icon-256.png", sizes: "256x256", type: "image/png" },
+    ],
+    shortcut: "/assets/icon-192.png",
     apple: "/assets/IOS-180px.png",
   },
 };

@@ -2,11 +2,16 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db";
 import { getNextFormattedNumber, getYearMonthPrefix } from "@/lib/counter";
 import { logAuditEvent } from "@/lib/auth";
-import { getKolkataTodayYmd } from "@/lib/date-periods";
+import {
+  calculateRentalDays,
+  parseKolkataDateInput,
+} from "@/lib/rental-date";
 import { RentalEquipment } from "@/models/rental-equipment";
 import { EquipmentRental } from "@/models/equipment-rental";
 import { Sale } from "@/models/sale";
+import { createSale } from "@/services/sale.service";
 import type { IEquipmentRental, IRentalEquipment, IRentalItem } from "@/types/rental";
+import type { SalePaymentMethod } from "@/types/sale";
 
 export interface RentalActorContext {
   id: string;
@@ -14,27 +19,10 @@ export interface RentalActorContext {
   ip?: string;
 }
 
+export { calculateRentalDays };
+
 function round2(val: number): number {
   return Math.round((val + Number.EPSILON) * 100) / 100;
-}
-
-function toKolkataUtcMidnightMs(dateInput: Date | string): number {
-  const ymd = getKolkataTodayYmd(new Date(dateInput));
-  const [y, m, d] = ymd.split("-").map(Number);
-  return Date.UTC(y, m - 1, d);
-}
-
-/**
- * Rental Days = max(1, calendar day difference between returnDate and issueDate in Asia/Kolkata).
- */
-export function calculateRentalDays(issueDate: Date | string, returnDate: Date | string): number {
-  const issueMs = toKolkataUtcMidnightMs(issueDate);
-  const returnMs = toKolkataUtcMidnightMs(returnDate);
-  if (returnMs < issueMs) {
-    throw new Error("Return date cannot be earlier than the issue date.");
-  }
-  const diffDays = Math.round((returnMs - issueMs) / 86400000);
-  return Math.max(1, diffDays);
 }
 
 async function generateRentalNumber(): Promise<string> {
@@ -350,8 +338,10 @@ export async function issueEquipmentRental(
     seenIds.add(item.equipmentId);
   }
 
-  const issueDateObj = input.issueDate ? new Date(input.issueDate) : new Date();
-  if (Number.isNaN(issueDateObj.getTime())) {
+  let issueDateObj: Date;
+  try {
+    issueDateObj = parseKolkataDateInput(input.issueDate);
+  } catch {
     throw new Error("Invalid issue date");
   }
 
@@ -467,21 +457,32 @@ export async function returnEquipmentRental(
     returnCondition?: "GOOD" | "DAMAGED";
     amountReceived: number;
     notes?: string;
+    customerId?: string;
+    payment?: {
+      method: SalePaymentMethod;
+      cashAmount: number;
+      upiAmount: number;
+      upiReference?: string;
+      creditAmount: number;
+    };
   },
   actor: RentalActorContext
-): Promise<IEquipmentRental> {
+): Promise<{ rental: IEquipmentRental; sale: any | null }> {
   await connectDB();
   if (!mongoose.Types.ObjectId.isValid(id)) {
     throw new Error("Invalid rental ID");
   }
 
-  const defaultReturnDateObj = input.returnDate ? new Date(input.returnDate) : new Date();
-  if (Number.isNaN(defaultReturnDateObj.getTime())) {
+  let defaultReturnDateObj: Date;
+  try {
+    defaultReturnDateObj = parseKolkataDateInput(input.returnDate);
+  } catch {
     throw new Error("Invalid return date");
   }
 
   const session = await mongoose.startSession();
   let updatedJson: IEquipmentRental | null = null;
+  let createdSaleJson: any | null = null;
 
   try {
     await session.withTransaction(async () => {
@@ -496,12 +497,19 @@ export async function returnEquipmentRental(
       const normalizedExisting = normalizeRental(existing.toObject());
       const existingItems = normalizedExisting.items;
 
+      const existingEquipmentIds = new Set(existingItems.map((it) => it.equipmentId));
       const returnMap = new Map<
         string,
         { returnDate?: string; returnCondition: "GOOD" | "DAMAGED" }
       >();
       if (Array.isArray(input.items) && input.items.length > 0) {
         for (const ri of input.items) {
+          if (!existingEquipmentIds.has(ri.equipmentId)) {
+            throw new Error("Return item does not belong to this rental.");
+          }
+          if (returnMap.has(ri.equipmentId)) {
+            throw new Error("Duplicate equipment in return payload.");
+          }
           returnMap.set(ri.equipmentId, {
             returnDate: ri.returnDate,
             returnCondition: ri.returnCondition,
@@ -527,10 +535,12 @@ export async function returnEquipmentRental(
             `Return condition is required for '${item.equipmentSnapshot.name}'.`
           );
         }
-        const itemReturnDateObj = override?.returnDate
-          ? new Date(override.returnDate)
-          : defaultReturnDateObj;
-        if (Number.isNaN(itemReturnDateObj.getTime())) {
+        let itemReturnDateObj: Date;
+        try {
+          itemReturnDateObj = override?.returnDate
+            ? parseKolkataDateInput(override.returnDate)
+            : defaultReturnDateObj;
+        } catch {
           throw new Error(
             `Invalid return date for '${item.equipmentSnapshot.name}'.`
           );
@@ -553,18 +563,9 @@ export async function returnEquipmentRental(
       const totalAmount = round2(
         updatedItems.reduce((sum, it) => sum + it.rentalAmount, 0)
       );
-      const amountReceived = round2(input.amountReceived || 0);
-
-      if (amountReceived < 0) {
-        throw new Error("Amount received cannot be negative.");
-      }
-      if (amountReceived > totalAmount + 0.001) {
-        throw new Error(
-          `Amount received (₹${amountReceived.toFixed(2)}) cannot exceed total rental amount (₹${totalAmount.toFixed(2)}).`
-        );
-      }
-
-      const balanceDue = Math.max(0, round2(totalAmount - amountReceived));
+      // Payment is collected exclusively via Billing & Invoicing (/api/sales) so charges are never collected twice.
+      const amountReceived = 0;
+      const balanceDue = totalAmount;
       const now = new Date();
       const latestReturnDate = new Date(
         Math.max(...updatedItems.map((it) => it.returnDate.getTime()))
@@ -636,12 +637,87 @@ export async function returnEquipmentRental(
         session,
       });
 
-      updatedJson = normalizeRental(updatedRental.toJSON());
+      if (input.payment) {
+        const createdSale = await createSale(
+          {
+            invoiceType: "EQUIPMENT_RENTAL",
+            rentalId: updatedRental._id.toString(),
+            applyAdvance: true,
+            customerId: input.customerId || undefined,
+            customerName: updatedRental.customerName,
+            customerPhone: updatedRental.customerPhone,
+            items: updatedItems.map((it) => ({
+              itemType: "RENTAL_SERVICE" as const,
+              name: `${it.equipmentSnapshot.name} (Rental)`,
+              sku: updatedRental.rentalNumber,
+              rentalDetails: {
+                equipmentId: it.equipmentId.toString(),
+                rentalDays: it.rentalDays,
+                dailyRate: it.dailyRate,
+                returnDate: it.returnDate,
+                returnCondition: it.returnCondition,
+              },
+              quantity: it.rentalDays,
+              unit: "DAYS",
+              unitSellingPrice: it.dailyRate,
+              discountType: "FIXED" as const,
+              discountValue: 0,
+              gstRate: 0,
+            })),
+            invoiceDiscount: 0,
+            roundOff: 0,
+            payment: {
+              method: input.payment.method,
+              cashAmount: input.payment.cashAmount,
+              upiAmount: input.payment.upiAmount,
+              upiReference: input.payment.upiReference,
+              creditAmount: input.payment.creditAmount,
+            },
+            notes: input.notes?.trim() || `Equipment Rental ${updatedRental.rentalNumber}`,
+          },
+          actor.id,
+          actor.name,
+          session
+        );
+
+        const salePaid = round2(
+          Number(createdSale.payment?.totalPaid ?? 0) +
+            Number(createdSale.payment?.advanceApplied ?? 0)
+        );
+        const saleOutstanding = round2(Number(createdSale.outstandingAmount ?? 0));
+
+        await EquipmentRental.findByIdAndUpdate(
+          updatedRental._id,
+          {
+            $set: {
+              invoiceId: createdSale._id,
+              invoiceNumber: createdSale.invoiceNumber,
+              amountReceived: salePaid,
+              balanceDue: saleOutstanding,
+            },
+          },
+          { session }
+        );
+
+        createdSaleJson = createdSale.toJSON();
+        updatedJson = attachInvoiceSummary(
+          normalizeRental({
+            ...updatedRental.toJSON(),
+            invoiceId: createdSale._id.toString(),
+            invoiceNumber: createdSale.invoiceNumber,
+            amountReceived: salePaid,
+            balanceDue: saleOutstanding,
+          }),
+          createdSaleJson
+        );
+      } else {
+        updatedJson = normalizeRental(updatedRental.toJSON());
+      }
     });
   } finally {
     await session.endSession();
   }
 
-  return updatedJson!;
+  return { rental: updatedJson!, sale: createdSaleJson };
 }
 

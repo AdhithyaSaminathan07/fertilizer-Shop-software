@@ -222,10 +222,10 @@ export const MobileCartCard = React.memo(function MobileCartCard({
   const lineTot = React.useMemo(() => computeLineTotal(item), [item]);
 
   return (
-    <div className="p-3.5 space-y-2.5 bg-white">
+    <div className="p-2.5 space-y-1.5 bg-white">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-semibold text-sm text-slate-900 leading-snug break-words">
+          <div className="font-semibold text-[13px] text-slate-900 leading-snug break-words">
             {item.name}
           </div>
           <div className="text-[11px] text-slate-500">
@@ -238,9 +238,9 @@ export const MobileCartCard = React.memo(function MobileCartCard({
           type="button"
           onClick={() => onRemove(item.productId)}
           aria-label={`Remove ${item.name}`}
-          className="text-slate-400 hover:text-rose-600 p-1.5 rounded-md hover:bg-rose-50 shrink-0"
+          className="text-slate-400 hover:text-rose-600 p-1 rounded-md hover:bg-rose-50 shrink-0"
         >
-          <Trash2 className="w-4 h-4" />
+          <Trash2 className="w-3.5 h-3.5" />
         </button>
       </div>
 

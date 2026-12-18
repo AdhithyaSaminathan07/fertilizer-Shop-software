@@ -54,28 +54,19 @@ import {
   MobileCartCard,
   type BillingCartItem,
 } from "@/components/billing/cart-item-row";
+import {
+  PosProductGrid,
+  type PosProduct,
+  type PosCategory,
+} from "@/components/billing/pos-product-grid";
 import { RentModeWorkspace } from "@/components/billing/rent-mode-workspace";
+import { PaymentSuccessScreen } from "@/components/billing/payment-success-screen";
 import { useToast } from "@/components/ui/toast";
 import type { ICustomer } from "@/types/customer";
 import type { IEquipmentRental } from "@/types/rental";
 import type { ISale, SalePaymentMethod, ISalesDashboardKPIs } from "@/types/sale";
 
-interface ProductOption {
-  _id: string;
-  name: string;
-  sku: string;
-  brand: string;
-  primaryUnit: string;
-  sellingPrice: number;
-  currentStock: number;
-  batches?: Array<{
-    _id: string;
-    batchNumber: string;
-    quantity: number;
-    expiryDate?: string;
-    status: string;
-  }>;
-}
+type ProductOption = PosProduct;
 
 type CartItem = BillingCartItem;
 
@@ -96,19 +87,10 @@ export default function BillingPage() {
   // -------------------------------------------------------------
   const [productSearch, setProductSearch] = useState("");
   const [productsList, setProductsList] = useState<ProductOption[]>([]);
+  const [categories, setCategories] = useState<PosCategory[]>([]);
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("ALL");
   const [loadingProducts, setLoadingProducts] = useState(false);
-  const [productDropdownOpen, setProductDropdownOpen] = useState(false);
-  const productSearchRef = React.useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (productSearchRef.current && !productSearchRef.current.contains(e.target as Node)) {
-        setProductDropdownOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   // Cart
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -126,10 +108,10 @@ export default function BillingPage() {
 
   // Payment Breakdown
   const [paymentMode, setPaymentMode] = useState<SalePaymentMethod>("CASH");
-  const [splitCash, setSplitCash] = useState<number>(0);
-  const [splitUpi, setSplitUpi] = useState<number>(0);
+  const [splitAllocations, setSplitAllocations] = useState<
+    Array<{ method: "CASH" | "UPI" | "CREDIT"; amount: number | "" }>
+  >([]);
   const [upiReference, setUpiReference] = useState<string>("");
-  const [splitCredit, setSplitCredit] = useState<number>(0);
   const [saleNotes, setSaleNotes] = useState<string>("");
 
   // Submission State
@@ -194,6 +176,22 @@ export default function BillingPage() {
     }, productSearch ? 250 : 0);
     return () => clearTimeout(timer);
   }, [productSearch, loadProducts]);
+
+  // Load active categories for POS filter chips
+  useEffect(() => {
+    let ignore = false;
+    fetch("/api/categories?status=ACTIVE&limit=100", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!ignore && json?.success && Array.isArray(json.data?.categories)) {
+          setCategories(json.data.categories);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   // Search customers debounced
   useEffect(() => {
@@ -370,7 +368,7 @@ export default function BillingPage() {
       : paymentMode === "CASH"
       ? remainingPayableAfterAdvance
       : paymentMode === "SPLIT"
-      ? splitCash
+      ? round2(Number(splitAllocations.find((a) => a.method === "CASH")?.amount || 0))
       : 0;
   const upiAmount =
     remainingPayableAfterAdvance <= 0
@@ -378,7 +376,7 @@ export default function BillingPage() {
       : paymentMode === "UPI"
       ? remainingPayableAfterAdvance
       : paymentMode === "SPLIT"
-      ? splitUpi
+      ? round2(Number(splitAllocations.find((a) => a.method === "UPI")?.amount || 0))
       : 0;
   const creditAmount =
     remainingPayableAfterAdvance <= 0
@@ -386,12 +384,60 @@ export default function BillingPage() {
       : paymentMode === "CREDIT"
       ? remainingPayableAfterAdvance
       : paymentMode === "SPLIT"
-      ? splitCredit
+      ? round2(Number(splitAllocations.find((a) => a.method === "CREDIT")?.amount || 0))
       : 0;
 
   const allocatedPaymentSum = round2(cashAmount + upiAmount + creditAmount);
   const paymentRemaining = round2(remainingPayableAfterAdvance - allocatedPaymentSum);
-  const isPaymentBalanced = Math.abs(paymentRemaining) <= 0.01;
+  const isPaymentBalanced =
+    remainingPayableAfterAdvance <= 0
+      ? true
+      : paymentMode === "SPLIT"
+      ? splitAllocations.length > 0 && Math.abs(paymentRemaining) <= 0.01
+      : Math.abs(paymentRemaining) <= 0.01;
+
+  const handleAddSplitMethod = (method: "CASH" | "UPI" | "CREDIT") => {
+    setPosError("");
+    if (method === "CREDIT" && isWalkIn && !selectedCustomer) {
+      setPosError("Select a registered customer before adding Credit.");
+      return;
+    }
+    setSplitAllocations((prev) => {
+      if (prev.some((a) => a.method === method)) return prev;
+      const currentSum = round2(prev.reduce((sum, a) => sum + Number(a.amount || 0), 0));
+      const suggested = Math.max(
+        0,
+        round2(calculatedGrandTotal - advanceApplied - currentSum)
+      );
+      return [...prev, { method, amount: suggested }];
+    });
+  };
+
+  const handleUpdateSplitAmount = (
+    method: "CASH" | "UPI" | "CREDIT",
+    rawValue: string
+  ) => {
+    setPosError("");
+    if (rawValue === "") {
+      setSplitAllocations((prev) =>
+        prev.map((a) => (a.method === method ? { ...a, amount: "" } : a))
+      );
+      return;
+    }
+    const parsed = parseFloat(rawValue);
+    const safeAmount = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+    setSplitAllocations((prev) =>
+      prev.map((a) => (a.method === method ? { ...a, amount: safeAmount } : a))
+    );
+  };
+
+  const handleRemoveSplitMethod = (method: "CASH" | "UPI" | "CREDIT") => {
+    setPosError("");
+    setSplitAllocations((prev) => prev.filter((a) => a.method !== method));
+    if (method === "UPI") {
+      setUpiReference("");
+    }
+  };
 
   // -------------------------------------------------------------
   // CART ACTIONS
@@ -482,6 +528,9 @@ export default function BillingPage() {
     setIsWalkIn(true);
     setLinkedRental(null);
     setSaleNotes("");
+    setSplitAllocations([]);
+    setUpiReference("");
+    setPaymentMode("CASH");
     setPosError("");
     setPosSuccessInvoice(null);
   }, []);
@@ -612,6 +661,7 @@ export default function BillingPage() {
   // COMPLETE SALE / SUBMIT INVOICE
   // -------------------------------------------------------------
   const handleCompleteSale = async () => {
+    if (submitting) return;
     setPosError("");
 
     if (cart.length === 0) {
@@ -710,6 +760,7 @@ export default function BillingPage() {
       const created: ISale = data.data.sale;
       const wasRental = Boolean(linkedRental);
       clearCart();
+      setMobileCartOpen(false);
       setPosSuccessInvoice(created);
       if (wasRental && typeof window !== "undefined") {
         router.replace("/billing");
@@ -749,27 +800,599 @@ export default function BillingPage() {
     loadProducts(productSearch);
   };
 
-  // Filter products for live counter search
-  const filteredProducts = useMemo(() => {
-    if (!productSearch.trim()) return productsList.slice(0, 12);
-    const q = productSearch.toLowerCase().trim();
-    return productsList
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          (p.brand && p.brand.toLowerCase().includes(q))
-      )
-      .slice(0, 20);
-  }, [productsList, productSearch]);
+  // Cart & Checkout shared JSX (rendered in Right Column on lg+ and in Mobile/Tablet Sheet on < lg)
+  const renderCartAndCheckout = (inMobileSheet: boolean) => (
+    <div
+      className={
+        inMobileSheet
+          ? "grid grid-cols-1 md:landscape:grid-cols-12 gap-2.5 md:landscape:gap-3.5 items-start"
+          : "space-y-3"
+      }
+    >
+      {/* Cart Items */}
+      <Card
+        className={`border-slate-200 shadow-xs overflow-hidden bg-white ${
+          inMobileSheet ? "md:landscape:col-span-6" : ""
+        }`}
+      >
+        <CardHeader className="py-2 px-3 border-b border-slate-100 flex flex-row items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <ShoppingCart className="w-4 h-4 text-[#176B3A]" />
+            <CardTitle className="text-xs sm:text-sm font-semibold text-slate-800">
+              Cart ({cart.length})
+            </CardTitle>
+          </div>
+          {cart.length > 0 && !inMobileSheet && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={clearCart}
+              className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 h-7 px-2"
+            >
+              <Trash2 className="w-3.5 h-3.5 mr-1" />
+              Clear
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent className="p-0">
+          {cart.length === 0 ? (
+            <div className="py-5 px-3 text-center text-slate-400 flex flex-col items-center gap-1">
+              <ShoppingCart className="w-5 h-5 text-slate-300" />
+              <p className="text-xs font-medium text-slate-500">
+                Your cart is empty. Tap Add on any product.
+              </p>
+            </div>
+          ) : (
+            <div
+              className={`divide-y divide-slate-100 ${
+                inMobileSheet ? "" : "max-h-[320px] overflow-y-auto"
+              }`}
+            >
+              {cart.map((item) => (
+                <MobileCartCard
+                  key={item.productId}
+                  item={item}
+                  onUpdate={updateCartItemById}
+                  onRemove={removeFromCartById}
+                />
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Checkout Card: Customer + Calculation + Payment */}
+      <div
+        className={`bg-white border border-slate-200 rounded-xl shadow-xs divide-y divide-slate-100 ${
+          inMobileSheet ? "md:landscape:col-span-6" : ""
+        }`}
+      >
+        {/* 1. Customer Details */}
+        <div>
+          <div className="py-2 px-3 border-b border-slate-100 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setCustomerCollapsedMobile((prev) => !prev)}
+              className="flex items-center gap-2 text-left min-w-0 md:cursor-default"
+            >
+              <UserCheck className="w-4 h-4 text-[#176B3A] shrink-0" />
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-semibold text-slate-800">
+                  Customer
+                </h3>
+                {!inMobileSheet && (
+                  <span className="md:hidden block text-[11px] font-medium text-[#176B3A] truncate">
+                    {selectedCustomer ? selectedCustomer.name : "Walk-in Buyer"}
+                  </span>
+                )}
+              </div>
+              {!inMobileSheet && (
+                <span className="md:hidden text-slate-400 ml-1">
+                  {customerCollapsedMobile ? (
+                    <ChevronDown className="w-4 h-4" />
+                  ) : (
+                    <ChevronUp className="w-4 h-4" />
+                  )}
+                </span>
+              )}
+            </button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setShowQuickCustomerModal(true)}
+              className="text-xs h-7 px-2 border-emerald-300 text-emerald-800 hover:bg-emerald-50 shrink-0"
+            >
+              <UserPlus className="w-3.5 h-3.5 mr-1" />
+              New
+            </Button>
+          </div>
+          <div
+            className={`p-2.5 sm:p-3 space-y-1.5 ${
+              !inMobileSheet && customerCollapsedMobile ? "hidden md:block" : "block"
+            }`}
+          >
+            <div className="grid grid-cols-2 gap-1.5 p-0.5 bg-slate-100 rounded-lg text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsWalkIn(true);
+                  setSelectedCustomer(null);
+                  setCustomerSearch("");
+                }}
+                className={`py-1.5 rounded-md font-semibold transition-all ${
+                  isWalkIn && !selectedCustomer
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Walk-in Buyer
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsWalkIn(false)}
+                className={`py-1.5 rounded-md font-semibold transition-all ${
+                  !isWalkIn || selectedCustomer
+                    ? "bg-white text-[#176B3A] shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Select Customer
+              </button>
+            </div>
+
+            {selectedCustomer ? (
+              <div className="px-2.5 py-1.5 bg-emerald-50/70 border border-emerald-200 rounded-lg relative pr-7">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCustomer(null)}
+                  aria-label="Clear selected customer"
+                  className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+                <div className="font-semibold text-xs text-emerald-950 truncate">
+                  {selectedCustomer.name}
+                </div>
+                <div className="text-[11px] text-emerald-800 flex flex-wrap items-center gap-x-2">
+                  <span>{selectedCustomer.phone}</span>
+                  {selectedCustomer.village && <span>&bull; {selectedCustomer.village}</span>}
+                  <span className="font-semibold text-amber-800">
+                    &bull; Outstanding: ₹{selectedCustomer.outstandingCredit.toFixed(2)}
+                  </span>
+                  {customerAvailableAdvance > 0 && (
+                    <span className="font-semibold text-[#176B3A]">
+                      &bull; Available Advance: ₹{customerAvailableAdvance.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : !isWalkIn ? (
+              <div className="relative">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Input
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    placeholder="Search name or phone..."
+                    className="pl-8 h-8 text-xs"
+                  />
+                </div>
+                {searchingCustomers ? (
+                  <div className="text-center py-1.5 text-xs text-slate-400">Searching...</div>
+                ) : matchingCustomers.length > 0 ? (
+                  <div className="absolute z-20 w-full bg-white border border-slate-200 rounded-lg shadow-lg max-h-40 overflow-y-auto mt-1 divide-y divide-slate-100">
+                    {matchingCustomers.map((c) => (
+                      <button
+                        key={c._id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCustomer(c);
+                          setIsWalkIn(false);
+                          setMatchingCustomers([]);
+                          setCustomerSearch("");
+                        }}
+                        className="w-full text-left px-2.5 py-2 hover:bg-emerald-50 text-xs flex justify-between items-center gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">{c.name}</div>
+                          <div className="text-[10px] text-slate-500 truncate">
+                            {c.phone} {c.village && `• ${c.village}`}
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded shrink-0">
+                          Due: ₹{c.outstandingCredit.toFixed(2)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : customerSearch.length >= 2 ? (
+                  <div className="pt-1.5 text-center text-[11px] text-slate-400">
+                    No customer found. Click &quot;New&quot; above.
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        {/* 2. Bill Summary */}
+        <div className="p-2.5 sm:p-3 space-y-1 text-xs">
+          <div className="font-semibold text-xs sm:text-sm text-slate-800 pb-0.5">
+            Bill Summary
+          </div>
+          <div className="flex items-center justify-between text-slate-600">
+            <span>Subtotal</span>
+            <span className="font-semibold text-slate-900 tabular-nums">₹{subtotal.toFixed(2)}</span>
+          </div>
+          <div className="flex items-center justify-between text-slate-600">
+            <span>Taxable Amount</span>
+            <span className="font-semibold text-slate-900 tabular-nums">₹{taxableAmount.toFixed(2)}</span>
+          </div>
+          <div className="flex items-center justify-between text-slate-600">
+            <span>GST</span>
+            <span className="font-semibold text-slate-900 tabular-nums">₹{totalGst.toFixed(2)}</span>
+          </div>
+          <div className="flex items-center justify-between text-slate-600 pt-1 border-t border-slate-100">
+            <span>Discount (₹)</span>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={invoiceDiscount}
+              onChange={(e) => setInvoiceDiscount(parseFloat(e.target.value) || 0)}
+              className="w-20 h-7 text-right text-xs font-semibold border border-slate-200 rounded px-2 tabular-nums"
+            />
+          </div>
+          <div className="flex items-center justify-between text-slate-600">
+            <span>Round Off (₹)</span>
+            <input
+              type="number"
+              step="0.01"
+              value={roundOff}
+              onChange={(e) => setRoundOff(parseFloat(e.target.value) || 0)}
+              className="w-20 h-7 text-right text-xs font-semibold border border-slate-200 rounded px-2 tabular-nums"
+            />
+          </div>
+          <div className="mt-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between">
+            <span className="font-bold text-xs sm:text-sm text-emerald-950">Grand Total</span>
+            <span className="text-base sm:text-lg font-extrabold text-[#176B3A] tabular-nums">
+              ₹{calculatedGrandTotal.toFixed(2)}
+            </span>
+          </div>
+
+          {customerAvailableAdvance > 0 && (
+            <div className="mt-1.5 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2 space-y-1 text-xs">
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Available Advance</span>
+                <span className="font-semibold text-[#176B3A] tabular-nums">
+                  ₹{customerAvailableAdvance.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-emerald-800 font-semibold">
+                <span>Advance Applied</span>
+                <span className="tabular-nums">-₹{advanceApplied.toFixed(2)}</span>
+              </div>
+              <div className="flex items-center justify-between border-t border-emerald-200 pt-1 font-bold text-slate-900">
+                <span>Payable After Advance</span>
+                <span className="tabular-nums">
+                  ₹{remainingPayableAfterAdvance.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>Remaining Advance</span>
+                <span className="tabular-nums font-medium">
+                  ₹{remainingAdvanceAfterBill.toFixed(2)}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 3. Payment Settlement */}
+        <div className="p-2.5 sm:p-3 space-y-2">
+          <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-800">
+            <CreditCard className="w-4 h-4 text-[#176B3A] shrink-0" />
+            <span>Payment</span>
+          </div>
+          {remainingPayableAfterAdvance <= 0 && advanceApplied > 0 ? (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 font-medium">
+              Covered in full by Available Advance (₹{advanceApplied.toFixed(2)}).
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-4 gap-1 bg-slate-100 p-1 rounded-lg text-center text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMode("CASH")}
+                  className={`py-1.5 font-bold rounded-md transition-all ${
+                    paymentMode === "CASH"
+                      ? "bg-[#176B3A] text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Cash
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMode("UPI")}
+                  className={`py-1.5 font-bold rounded-md transition-all ${
+                    paymentMode === "UPI"
+                      ? "bg-[#176B3A] text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  UPI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isWalkIn && !selectedCustomer) {
+                      setPosError("Select a registered customer before issuing Credit bills");
+                      return;
+                    }
+                    setPaymentMode("CREDIT");
+                  }}
+                  className={`py-1.5 font-bold rounded-md transition-all ${
+                    paymentMode === "CREDIT"
+                      ? "bg-amber-600 text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Credit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaymentMode("SPLIT");
+                    setPosError("");
+                  }}
+                  className={`py-1.5 font-bold rounded-md transition-all ${
+                    paymentMode === "SPLIT"
+                      ? "bg-[#176B3A] text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Split
+                </button>
+              </div>
+
+              {paymentMode === "SPLIT" ? (
+                <div className="space-y-2 pt-0.5 text-xs">
+                  {/* Add Payment Method Controls */}
+                  {(() => {
+                    const availableMethods = (
+                      [
+                        { key: "CASH", label: "Cash", icon: Banknote },
+                        { key: "UPI", label: "UPI", icon: Smartphone },
+                        { key: "CREDIT", label: "Credit", icon: BookOpenText },
+                      ] as const
+                    ).filter((m) => !splitAllocations.some((a) => a.method === m.key));
+
+                    if (availableMethods.length === 0) return null;
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-slate-500">
+                          Add Payment Method:
+                        </span>
+                        {availableMethods.map((m) => {
+                          const Icon = m.icon;
+                          return (
+                            <button
+                              key={m.key}
+                              type="button"
+                              onClick={() => handleAddSplitMethod(m.key)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50/70 text-[#176B3A] font-semibold hover:bg-emerald-100 transition-colors"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <Icon className="w-3 h-3" />
+                              <span>{m.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Selected Split Allocation Rows */}
+                  {splitAllocations.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-2.5 text-center text-[11px] text-slate-500">
+                      Tap Cash, UPI, or Credit above to split the bill in any order.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {splitAllocations.map((alloc) => {
+                        const isCash = alloc.method === "CASH";
+                        const isUpi = alloc.method === "UPI";
+                        const label = isCash ? "Cash" : isUpi ? "UPI" : "Credit";
+
+                        return (
+                          <div
+                            key={alloc.method}
+                            className="rounded-lg border border-slate-200 bg-slate-50/60 p-2 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                                {isCash ? (
+                                  <Banknote className="w-3.5 h-3.5 text-[#176B3A]" />
+                                ) : isUpi ? (
+                                  <Smartphone className="w-3.5 h-3.5 text-indigo-600" />
+                                ) : (
+                                  <BookOpenText className="w-3.5 h-3.5 text-amber-600" />
+                                )}
+                                <span>{label}</span>
+                              </span>
+
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] text-slate-400">₹</span>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  aria-label={`${label} split amount`}
+                                  placeholder="0"
+                                  value={alloc.amount}
+                                  onChange={(e) =>
+                                    handleUpdateSplitAmount(
+                                      alloc.method,
+                                      e.target.value
+                                    )
+                                  }
+                                  className="w-24 text-right text-xs font-semibold border border-slate-200 rounded-md px-2 py-1 bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveSplitMethod(alloc.method)}
+                                  aria-label={`Remove ${label}`}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {isUpi && (
+                              <input
+                                type="text"
+                                value={upiReference}
+                                onChange={(e) => setUpiReference(e.target.value)}
+                                placeholder="UPI Reference / UTR (Optional)"
+                                className="w-full text-xs border border-slate-200 rounded-md px-2 py-1 bg-white placeholder:text-slate-400"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5 pt-0.5 text-xs">
+                  {paymentMode === "CASH" && (
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-slate-700 font-medium">
+                        <Banknote className="w-3.5 h-3.5 text-[#176B3A]" />
+                        Cash Amount:
+                      </span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={cashAmount}
+                        disabled
+                        className="w-24 text-right text-xs font-semibold border border-slate-200 rounded px-1.5 py-1 bg-white"
+                      />
+                    </div>
+                  )}
+
+                  {paymentMode === "UPI" && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 text-slate-700 font-medium">
+                          <Smartphone className="w-3.5 h-3.5 text-indigo-600" />
+                          UPI Amount:
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={upiAmount}
+                          disabled
+                          className="w-24 text-right text-xs font-semibold border border-slate-200 rounded px-1.5 py-1 bg-white"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        value={upiReference}
+                        onChange={(e) => setUpiReference(e.target.value)}
+                        placeholder="UPI Reference / UTR (Optional)"
+                        className="w-full text-xs border border-slate-200 rounded px-2 py-1 placeholder:text-slate-400"
+                      />
+                    </div>
+                  )}
+
+                  {paymentMode === "CREDIT" && (
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-amber-800 font-medium">
+                        <BookOpenText className="w-3.5 h-3.5 text-amber-600" />
+                        Credit Amount:
+                      </span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={creditAmount}
+                        disabled
+                        className="w-24 text-right text-xs font-semibold border border-slate-200 rounded px-1.5 py-1 bg-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div
+                className={`p-2 rounded-lg text-xs font-semibold flex items-center justify-between ${
+                  isPaymentBalanced
+                    ? "bg-emerald-50 text-[#176B3A] border border-emerald-200"
+                    : paymentRemaining > 0
+                    ? "bg-amber-50 text-amber-800 border border-amber-200"
+                    : "bg-rose-50 text-rose-800 border border-rose-200"
+                }`}
+              >
+                <span>Allocated: ₹{allocatedPaymentSum.toFixed(2)}</span>
+                <span>
+                  {isPaymentBalanced
+                    ? "✓ Balanced (₹0.00 left)"
+                    : paymentRemaining > 0
+                    ? `Remaining: ₹${paymentRemaining.toFixed(2)}`
+                    : `Overpaid by ₹${Math.abs(paymentRemaining).toFixed(2)}`}
+                </span>
+              </div>
+            </>
+          )}
+
+          {!inMobileSheet && (
+            <>
+              {posError && (
+                <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-start gap-1.5">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{posError}</span>
+                </div>
+              )}
+
+              <Button
+                type="button"
+                onClick={handleCompleteSale}
+                disabled={submitting || cart.length === 0 || !isPaymentBalanced}
+                className="w-full py-2.5 text-sm font-bold bg-[#176B3A] hover:bg-[#12552e] text-white rounded-xl shadow-md transition-all flex items-center justify-center gap-2"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Generating Bill...
+                  </>
+                ) : (
+                  <>
+                    <Receipt className="w-4 h-4" />
+                    Complete Sale &amp; Issue Bill
+                  </>
+                )}
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="space-y-5 pb-10 min-w-0">
+    <div className="space-y-3 sm:space-y-4 pb-4 min-w-0">
       {/* Compact Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
-            <Receipt className="w-6 h-6 text-emerald-600 shrink-0" />
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 sm:pb-2.5 border-b border-slate-200">
+        <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 sm:gap-3 min-w-0">
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 flex items-center gap-1.5 sm:gap-2">
+            <Receipt className="w-5 h-5 text-emerald-600 shrink-0" />
             <span>Billing &amp; Invoicing</span>
           </h1>
 
@@ -812,11 +1435,11 @@ export default function BillingPage() {
         </div>
 
         {/* Tab Navigation Controls */}
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 w-full sm:w-auto overflow-x-auto no-scrollbar shrink-0">
+        <div className="flex items-center gap-1 bg-slate-100 p-0.5 sm:p-1 rounded-lg border border-slate-200 w-full sm:w-auto overflow-x-auto no-scrollbar shrink-0">
           <button
             type="button"
             onClick={() => setActiveTab("pos")}
-            className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-md transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            className={`flex-1 sm:flex-initial px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
               activeTab === "pos"
                 ? "bg-white text-emerald-800 shadow-xs font-bold"
                 : "text-slate-600 hover:text-slate-900"
@@ -855,55 +1478,27 @@ export default function BillingPage() {
       {/* ========================================================================= */}
       {/* TAB 1: COUNTER BILLING (POS) — SALE OR RENT MODE */}
       {/* ========================================================================= */}
+      {activeTab === "pos" && posSuccessInvoice && (
+        <PaymentSuccessScreen
+          sale={posSuccessInvoice}
+          onNewBill={() => setPosSuccessInvoice(null)}
+        />
+      )}
+
       {activeTab === "pos" && billingMode === "rent" && (
-        <RentModeWorkspace onCreateBill={prefillCartFromRental} />
+        <RentModeWorkspace
+          onCreateBill={prefillCartFromRental}
+          onReturnComplete={(sale) => {
+            if (sale) {
+              setPosSuccessInvoice(sale);
+              fetchSalesHistory();
+            }
+          }}
+        />
       )}
 
       {activeTab === "pos" && billingMode === "sale" && (
         <div className="space-y-6">
-          {/* Success Banner if invoice just issued */}
-          {posSuccessInvoice && (
-            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-emerald-900 shadow-xs">
-              <div className="flex items-start sm:items-center gap-3 min-w-0">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
-                <div className="min-w-0">
-                  <h4 className="font-bold text-sm">
-                    Invoice #{posSuccessInvoice.invoiceNumber} Issued Successfully!
-                  </h4>
-                  <p className="text-xs text-emerald-700 break-words">
-                    Grand Total: ₹{posSuccessInvoice.grandTotal.toFixed(2)} | Method:{" "}
-                    {posSuccessInvoice.payment.method} | Customer:{" "}
-                    {posSuccessInvoice.customerSnapshot?.name}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {posSuccessInvoice.invoiceType === "EQUIPMENT_RENTAL" && (
-                  <Link
-                    href="/rentals"
-                    className="px-3 py-1.5 text-xs font-semibold border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50 rounded-lg"
-                  >
-                    Back to Rentals
-                  </Link>
-                )}
-                <Link
-                  href={`/billing/${posSuccessInvoice._id}`}
-                  className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg flex items-center gap-1"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  View &amp; Print Bill
-                </Link>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setPosSuccessInvoice(null)}
-                  className="text-xs"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </Button>
-              </div>
-            </div>
-          )}
 
           {/* Equipment Rental Billing Context Banner */}
           {linkedRental && (
@@ -932,604 +1527,164 @@ export default function BillingPage() {
             </div>
           )}
 
-          {/* POS Layout: Left Column (Product Search + Invoice Items), Right Column (Customer + Calculation + Payment) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
-            {/* LEFT COLUMN: Simple Product Search & Invoice Items */}
-            <div className="lg:col-span-8 space-y-4 min-w-0 w-full">
-              {/* Simple Product Search Bar with Compact Dropdown */}
-              <div ref={productSearchRef} className="relative">
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-600 pointer-events-none" />
-                  <Input
-                    value={productSearch}
-                    onFocus={() => {
-                      if (productSearch.trim()) setProductDropdownOpen(true);
-                    }}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setProductSearch(val);
-                      setProductDropdownOpen(Boolean(val.trim()));
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") setProductDropdownOpen(false);
-                    }}
-                    placeholder="Search product by name, brand or SKU..."
-                    className="pl-10 pr-9 h-10 bg-white border-slate-200 shadow-xs text-sm w-full"
-                  />
-                  {productSearch && (
+          {/* POS Layout: Left Column (E-Commerce Product Grid), Right Column (Cart + Checkout on lg+ Desktop) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 lg:gap-4 items-start">
+            {/* LEFT COLUMN: E-Commerce Product Discovery */}
+            <div className="lg:col-span-8 min-w-0 w-full">
+              <PosProductGrid
+                products={productsList}
+                categories={categories}
+                loading={loadingProducts}
+                search={productSearch}
+                onSearchChange={setProductSearch}
+                selectedCategoryId={selectedCategoryId}
+                onSelectCategory={setSelectedCategoryId}
+                cart={cart}
+                onAddToCart={addToCart}
+                onUpdateCartItem={updateCartItemById}
+                onRemoveFromCart={removeFromCartById}
+              />
+            </div>
+
+            {/* RIGHT COLUMN (Desktop): Cart + Checkout */}
+            <div className="hidden lg:block lg:col-span-4 lg:sticky lg:top-2 min-w-0 w-full">
+              {renderCartAndCheckout(false)}
+            </div>
+          </div>
+
+          {/* Mobile & Tablet Sticky Cart Bar (above FloatingBottomNav) */}
+          {cart.length > 0 && !mobileCartOpen && (
+            <div className="lg:hidden fixed inset-x-3 md:inset-x-auto md:left-1/2 md:-translate-x-1/2 md:w-full md:max-w-[560px] bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] z-20">
+              <button
+                type="button"
+                onClick={() => setMobileCartOpen(true)}
+                className="w-full rounded-2xl bg-[#176B3A] text-white px-4 py-2.5 shadow-lg shadow-[#176B3A]/25 flex items-center justify-between gap-3 active:scale-[0.99] transition-transform"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <ShoppingCart className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <div className="text-xs font-bold leading-tight">
+                      {cart.length} item{cart.length === 1 ? "" : "s"} in cart
+                    </div>
+                    <div className="text-[11px] text-emerald-100 tabular-nums">
+                      Total: ₹{calculatedGrandTotal.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs font-bold bg-white text-[#176B3A] px-3 py-1.5 rounded-xl shrink-0">
+                  Checkout <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* Mobile & Tablet Floating Cart & Checkout Popup */}
+          {mobileCartOpen && (
+            <div className="fixed inset-0 z-50 lg:hidden flex items-end md:items-center justify-center p-2.5 sm:p-4 pb-[calc(env(safe-area-inset-bottom,0px)+10px)] md:pb-4">
+              <div
+                onClick={() => setMobileCartOpen(false)}
+                className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs"
+                aria-hidden="true"
+              />
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Shopping Cart and Checkout"
+                className="relative z-10 flex flex-col w-full h-auto max-h-[85dvh] md:max-w-[560px] md:landscape:max-w-4xl bg-[#F7F9F6] rounded-2xl sm:rounded-3xl border border-slate-200 shadow-2xl overflow-hidden"
+              >
+                {/* Compact Header */}
+                <div className="shrink-0 bg-white border-b border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+                      <ShoppingCart className="w-4 h-4" />
+                    </div>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-sm font-bold text-slate-900 truncate">
+                        Cart &amp; Checkout
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#EAF5EE] text-[#176B3A] shrink-0">
+                        {cart.length} {cart.length === 1 ? "item" : "items"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {cart.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={clearCart}
+                        className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 h-8 px-2"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 mr-1" />
+                        Clear
+                      </Button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        setProductSearch("");
-                        setProductDropdownOpen(false);
-                      }}
-                      aria-label="Clear product search"
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      onClick={() => setMobileCartOpen(false)}
+                      aria-label="Close cart"
+                      className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
                     >
                       <X className="w-4 h-4" />
                     </button>
-                  )}
-                </div>
-
-                {productDropdownOpen && productSearch.trim() && (
-                  <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border border-slate-200 rounded-xl shadow-lg max-h-72 overflow-y-auto divide-y divide-slate-100">
-                    {loadingProducts ? (
-                      <div className="py-4 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-                        <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
-                        <span>Searching products...</span>
-                      </div>
-                    ) : filteredProducts.length === 0 ? (
-                      <div className="py-4 px-3 text-center text-xs text-slate-500">
-                        No matching products found for &ldquo;{productSearch.trim()}&rdquo;
-                      </div>
-                    ) : (
-                      filteredProducts.map((p) => {
-                        const inStock = p.currentStock > 0;
-                        return (
-                          <button
-                            key={p._id}
-                            type="button"
-                            onClick={() => {
-                              addToCart(p);
-                              setProductSearch("");
-                              setProductDropdownOpen(false);
-                            }}
-                            disabled={!inStock}
-                            className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 transition-colors ${
-                              inStock
-                                ? "hover:bg-emerald-50/70 cursor-pointer"
-                                : "bg-slate-50/70 opacity-60 cursor-not-allowed"
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-xs sm:text-sm text-slate-900 truncate">
-                                {p.name}
-                              </div>
-                              <div className="text-[11px] text-slate-500 truncate">
-                                {p.brand || "General"} &bull; {p.sku}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2.5 shrink-0">
-                              <span className="text-xs sm:text-sm font-bold text-emerald-800 tabular-nums">
-                                ₹{p.sellingPrice.toFixed(2)}
-                              </span>
-                              <span
-                                className={`text-[11px] px-2 py-0.5 rounded font-medium tabular-nums ${
-                                  inStock
-                                    ? p.currentStock < 10
-                                      ? "bg-amber-100 text-amber-800"
-                                      : "bg-emerald-100 text-emerald-800"
-                                    : "bg-rose-100 text-rose-700 font-semibold"
-                                }`}
-                              >
-                                {inStock ? `${p.currentStock} ${p.primaryUnit}` : "Out of Stock"}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Live Cart Table */}
-              <Card className="border-gray-200 shadow-sm w-full">
-                <CardHeader className="pb-3 border-b border-gray-100 flex flex-row items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <ShoppingCart className="w-4 h-4 text-emerald-600" />
-                    <CardTitle className="text-sm font-semibold text-gray-800">
-                      Invoice Items ({cart.length})
-                    </CardTitle>
-                  </div>
-                  {cart.length > 0 && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={clearCart}
-                      className="text-xs text-red-600 hover:text-red-700 hover:bg-red-50 h-7 px-2"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 mr-1" />
-                      Clear Cart
-                    </Button>
-                  )}
-                </CardHeader>
-                <CardContent className="p-0">
-                  {cart.length === 0 ? (
-                    <div className="py-12 text-center text-gray-400 space-y-2">
-                      <ShoppingCart className="w-10 h-10 mx-auto text-gray-300 stroke-[1.5]" />
-                      <p className="text-sm font-medium text-gray-500">No items added to bill yet</p>
-                      <p className="text-xs text-gray-400">
-                        Search and click on any product above to start billing
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Desktop Cart Table (scrollable horizontally inside card without page overflow) */}
-                      <div className="hidden md:block w-full overflow-x-auto scroll-smooth">
-                        <table className="w-full min-w-[780px] caption-bottom text-sm text-slate-800 border-collapse">
-                          <TableHeader>
-                            <TableRow className="bg-slate-50/80 text-[11px] text-slate-600">
-                              <TableHead className="px-3 py-2.5 min-w-[200px] text-left">Product &amp; Batch</TableHead>
-                              <TableHead className="px-2 py-2.5 min-w-[130px] text-center">Quantity</TableHead>
-                              <TableHead className="px-2 py-2.5 min-w-[100px] text-right">Rate (₹)</TableHead>
-                              <TableHead className="px-2 py-2.5 min-w-[116px] text-right">Discount</TableHead>
-                              <TableHead className="px-2 py-2.5 min-w-[82px] text-right">GST</TableHead>
-                              <TableHead className="px-3 py-2.5 min-w-[100px] text-right">Line Total</TableHead>
-                              <TableHead className="px-2 py-2.5 min-w-[52px] text-right">Actions</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {cart.map((item) => (
-                              <DesktopCartRow
-                                key={item.productId}
-                                item={item}
-                                onUpdate={updateCartItemById}
-                                onRemove={removeFromCartById}
-                              />
-                            ))}
-                          </TableBody>
-                        </table>
-                      </div>
-
-                      {/* Mobile Cart Cards */}
-                      <div className="md:hidden divide-y divide-slate-100">
-                        {cart.map((item) => (
-                          <MobileCartCard
-                            key={item.productId}
-                            item={item}
-                            onUpdate={updateCartItemById}
-                            onRemove={removeFromCartById}
-                          />
-                        ))}
-                      </div>
-                    </>
-                  )}
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* RIGHT COLUMN: Unified Sticky Billing Panel (Customer + Calculation + Payment) */}
-            <div className="lg:col-span-4 lg:sticky lg:top-2 min-w-0 w-full">
-              <div className="bg-white border border-slate-200 rounded-xl shadow-sm divide-y divide-slate-100">
-                {/* 1. Customer Details */}
-                <div>
-                  <div className="py-2 px-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setCustomerCollapsedMobile((prev) => !prev)}
-                      className="flex items-center gap-2 text-left min-w-0 lg:cursor-default"
-                    >
-                      <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <div className="min-w-0">
-                        <h3 className="text-xs sm:text-sm font-semibold text-slate-800">
-                          Customer Details
-                        </h3>
-                        <span className="lg:hidden block text-[11px] font-medium text-emerald-700 truncate">
-                          {selectedCustomer ? selectedCustomer.name : "Walk-in Buyer"}
-                        </span>
-                      </div>
-                      <span className="lg:hidden text-slate-400 ml-1">
-                        {customerCollapsedMobile ? (
-                          <ChevronDown className="w-4 h-4" />
-                        ) : (
-                          <ChevronUp className="w-4 h-4" />
-                        )}
-                      </span>
-                    </button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setShowQuickCustomerModal(true)}
-                      className="text-xs h-7 px-2 border-emerald-300 text-emerald-800 hover:bg-emerald-50 shrink-0"
-                    >
-                      <UserPlus className="w-3.5 h-3.5 mr-1" />
-                      + New
-                    </Button>
-                  </div>
-                  <div
-                    className={`p-3 space-y-2 ${
-                      customerCollapsedMobile ? "hidden lg:block" : "block"
-                    }`}
-                  >
-                    {/* Walk-in vs Registered Toggle */}
-                    <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsWalkIn(true);
-                          setSelectedCustomer(null);
-                          setCustomerSearch("");
-                          if (paymentMode === "CREDIT") setPaymentMode("CASH");
-                        }}
-                        className={`flex-1 py-1 text-xs font-semibold rounded-md transition-all ${
-                          isWalkIn && !selectedCustomer
-                            ? "bg-white text-slate-900 shadow-xs"
-                            : "text-slate-600 hover:text-slate-900"
-                        }`}
-                      >
-                        Walk-in Buyer
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsWalkIn(false);
-                        }}
-                        className={`flex-1 py-1 text-xs font-semibold rounded-md transition-all ${
-                          !isWalkIn || selectedCustomer
-                            ? "bg-white text-emerald-800 shadow-xs"
-                            : "text-slate-600 hover:text-slate-900"
-                        }`}
-                      >
-                        Registered Farmer
-                      </button>
-                    </div>
-
-                    {/* Customer Search & Selected Customer View */}
-                    {selectedCustomer ? (
-                      <div className="px-2.5 py-1.5 bg-emerald-50/70 border border-emerald-200 rounded-lg relative pr-7">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCustomer(null)}
-                          aria-label="Clear selected customer"
-                          className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-600"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                        <div className="font-semibold text-xs text-emerald-950 truncate">
-                          {selectedCustomer.name}
-                        </div>
-                        <div className="text-[11px] text-emerald-800 flex flex-wrap items-center gap-x-2">
-                          <span>{selectedCustomer.phone}</span>
-                          {selectedCustomer.village && <span>&bull; {selectedCustomer.village}</span>}
-                          <span className="font-semibold text-amber-800">
-                            &bull; Outstanding: ₹{selectedCustomer.outstandingCredit.toFixed(2)}
-                          </span>
-                          {customerAvailableAdvance > 0 && (
-                            <span className="font-semibold text-[#176B3A]">
-                              &bull; Available Advance: ₹{customerAvailableAdvance.toFixed(2)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ) : !isWalkIn ? (
-                      <div className="relative">
-                        <div className="relative">
-                          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                          <Input
-                            value={customerSearch}
-                            onChange={(e) => setCustomerSearch(e.target.value)}
-                            placeholder="Search name or phone..."
-                            className="pl-8 h-8 text-xs"
-                          />
-                        </div>
-
-                        {searchingCustomers ? (
-                          <div className="text-center py-1.5 text-xs text-slate-400">Searching...</div>
-                        ) : matchingCustomers.length > 0 ? (
-                          <div className="absolute z-20 w-full bg-white border border-slate-200 rounded-lg shadow-lg max-h-40 overflow-y-auto mt-1 divide-y divide-slate-100">
-                            {matchingCustomers.map((c) => (
-                              <button
-                                key={c._id}
-                                type="button"
-                                onClick={() => {
-                                  setSelectedCustomer(c);
-                                  setIsWalkIn(false);
-                                  setMatchingCustomers([]);
-                                  setCustomerSearch("");
-                                }}
-                                className="w-full text-left px-2.5 py-2 hover:bg-emerald-50 text-xs flex justify-between items-center gap-2"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-semibold text-slate-900 truncate">{c.name}</div>
-                                  <div className="text-[10px] text-slate-500 truncate">
-                                    {c.phone} {c.village && `\u2022 ${c.village}`}
-                                  </div>
-                                </div>
-                                <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded shrink-0">
-                                  Due: ₹{c.outstandingCredit.toFixed(2)}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        ) : customerSearch.length >= 2 ? (
-                          <div className="pt-1.5 text-center text-[11px] text-slate-400">
-                            No farmer found. Click &quot;+ New&quot; above.
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
                   </div>
                 </div>
 
-                {/* 2. Bill Calculation */}
-                <div className="p-3 space-y-1.5 text-xs">
-                  <div className="font-semibold text-xs sm:text-sm text-slate-800 pb-1">
-                    Bill Calculation
-                  </div>
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span>Items Subtotal</span>
-                    <span className="font-semibold text-slate-900 tabular-nums">₹{subtotal.toFixed(2)}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span>Taxable Amount</span>
-                    <span className="font-semibold text-slate-900 tabular-nums">₹{taxableAmount.toFixed(2)}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span>Total GST</span>
-                    <span className="font-semibold text-slate-900 tabular-nums">₹{totalGst.toFixed(2)}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-slate-600 pt-1 border-t border-slate-100">
-                    <span>Bill Discount (₹)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={invoiceDiscount}
-                      onChange={(e) => setInvoiceDiscount(parseFloat(e.target.value) || 0)}
-                      className="w-20 h-7 text-right text-xs font-semibold border border-slate-200 rounded px-2 tabular-nums"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span>Round Off (₹)</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={roundOff}
-                      onChange={(e) => setRoundOff(parseFloat(e.target.value) || 0)}
-                      className="w-20 h-7 text-right text-xs font-semibold border border-slate-200 rounded px-2 tabular-nums"
-                    />
-                  </div>
-                  <div className="mt-1 px-2.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between">
-                    <span className="font-bold text-sm text-emerald-950">Grand Total</span>
-                    <span className="text-lg font-extrabold text-emerald-800 tabular-nums">
-                      ₹{calculatedGrandTotal.toFixed(2)}
-                    </span>
-                  </div>
-
-                  {customerAvailableAdvance > 0 && (
-                    <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1 text-xs">
-                      <div className="flex items-center justify-between text-slate-600">
-                        <span>Available Advance</span>
-                        <span className="font-semibold text-[#176B3A] tabular-nums">
-                          ₹{customerAvailableAdvance.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-emerald-800 font-semibold">
-                        <span>Advance Applied</span>
-                        <span className="tabular-nums">-₹{advanceApplied.toFixed(2)}</span>
-                      </div>
-                      <div className="flex items-center justify-between border-t border-emerald-200 pt-1 font-bold text-slate-900">
-                        <span>Payable After Advance</span>
-                        <span className="tabular-nums">
-                          ₹{remainingPayableAfterAdvance.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>Remaining Advance After Bill</span>
-                        <span className="tabular-nums font-medium">
-                          ₹{remainingAdvanceAfterBill.toFixed(2)}
-                        </span>
-                      </div>
-                    </div>
-                  )}
+                {/* Scrollable Cart & Checkout Content */}
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 sm:p-3.5">
+                  {renderCartAndCheckout(true)}
                 </div>
 
-                {/* 3. Payment Settlement */}
-                <div className="p-3 space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-800">
-                    <CreditCard className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Payment Settlement</span>
-                  </div>
-                  {remainingPayableAfterAdvance <= 0 && advanceApplied > 0 ? (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 font-medium">
-                      Covered in full by Available Advance (₹{advanceApplied.toFixed(2)}). No additional payment required.
-                    </div>
-                  ) : (
-                  <>
-                  {/* Payment Method Pills */}
-                  <div className="grid grid-cols-4 gap-1 bg-gray-100 p-1 rounded-lg text-center text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setPaymentMode("CASH")}
-                      className={`py-1.5 font-bold rounded-md transition-all ${
-                        paymentMode === "CASH"
-                          ? "bg-emerald-600 text-white shadow-sm"
-                          : "text-gray-600 hover:text-gray-900"
-                      }`}
-                    >
-                      Cash
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaymentMode("UPI")}
-                      className={`py-1.5 font-bold rounded-md transition-all ${
-                        paymentMode === "UPI"
-                          ? "bg-emerald-600 text-white shadow-sm"
-                          : "text-gray-600 hover:text-gray-900"
-                      }`}
-                    >
-                      UPI
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isWalkIn && !selectedCustomer) {
-                          setPosError("Select a registered farmer before issuing Credit bills");
-                          return;
-                        }
-                        setPaymentMode("CREDIT");
-                      }}
-                      className={`py-1.5 font-bold rounded-md transition-all ${
-                        paymentMode === "CREDIT"
-                          ? "bg-amber-600 text-white shadow-sm"
-                          : "text-gray-600 hover:text-gray-900"
-                      }`}
-                    >
-                      Credit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPaymentMode("SPLIT");
-                        setSplitCash(remainingPayableAfterAdvance);
-                        setSplitUpi(0);
-                        setSplitCredit(0);
-                      }}
-                      className={`py-1.5 font-bold rounded-md transition-all ${
-                        paymentMode === "SPLIT"
-                          ? "bg-indigo-600 text-white shadow-sm"
-                          : "text-gray-600 hover:text-gray-900"
-                      }`}
-                    >
-                      Split
-                    </button>
-                  </div>
-
-                  {/* Payment Breakdown Inputs */}
-                  <div className="space-y-2 pt-1 text-xs">
-                    {(paymentMode === "CASH" || paymentMode === "SPLIT") && (
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-gray-700 font-medium">
-                          <Banknote className="w-3.5 h-3.5 text-emerald-600" />
-                          Cash Amount:
-                        </span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={cashAmount}
-                          disabled={paymentMode === "CASH"}
-                          onChange={(e) => setSplitCash(parseFloat(e.target.value) || 0)}
-                          className="w-24 text-right text-xs font-semibold border border-gray-200 rounded px-1.5 py-1 bg-white"
-                        />
-                      </div>
-                    )}
-
-                    {(paymentMode === "UPI" || paymentMode === "SPLIT") && (
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-1.5 text-gray-700 font-medium">
-                            <Smartphone className="w-3.5 h-3.5 text-indigo-600" />
-                            UPI Amount:
-                          </span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={upiAmount}
-                            disabled={paymentMode === "UPI"}
-                            onChange={(e) => setSplitUpi(parseFloat(e.target.value) || 0)}
-                            className="w-24 text-right text-xs font-semibold border border-gray-200 rounded px-1.5 py-1 bg-white"
-                          />
-                        </div>
-                        <input
-                          type="text"
-                          value={upiReference}
-                          onChange={(e) => setUpiReference(e.target.value)}
-                          placeholder="UPI Reference / UTR (Optional)"
-                          className="w-full text-xs border border-gray-200 rounded px-2 py-1 placeholder:text-gray-400"
-                        />
-                      </div>
-                    )}
-
-                    {(paymentMode === "CREDIT" || paymentMode === "SPLIT") && (
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-amber-800 font-medium">
-                          <BookOpenText className="w-3.5 h-3.5 text-amber-600" />
-                          Credit (Khata):
-                        </span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={creditAmount}
-                          disabled={paymentMode === "CREDIT"}
-                          onChange={(e) => {
-                            if (isWalkIn && !selectedCustomer) {
-                              setPosError("Customer selection required for credit");
-                              return;
-                            }
-                            setSplitCredit(parseFloat(e.target.value) || 0);
-                          }}
-                          className="w-24 text-right text-xs font-semibold border border-gray-200 rounded px-1.5 py-1 bg-white"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Live Settlement Balance Badge */}
-                  <div
-                    className={`p-2 rounded-lg text-xs font-semibold flex items-center justify-between ${
-                      isPaymentBalanced
-                        ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                        : "bg-red-50 text-red-800 border border-red-200"
-                    }`}
-                  >
-                    <span>Allocated: ₹{allocatedPaymentSum.toFixed(2)}</span>
-                    <span>
-                      {isPaymentBalanced
-                        ? "✓ Fully Balanced"
-                        : paymentRemaining > 0
-                        ? `₹${paymentRemaining.toFixed(2)} Remaining`
-                        : `₹${Math.abs(paymentRemaining).toFixed(2)} Over`}
-                    </span>
-                  </div>
-                  </>
-                  )}
-
-                  {/* Validation Error Message */}
+                {/* Sticky Bottom Section: Grand Total & Complete Sale */}
+                <div className="shrink-0 bg-white border-t border-slate-200 px-3.5 py-2.5 shadow-[0_-6px_20px_rgba(15,23,42,0.07)] space-y-2">
                   {posError && (
-                    <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-start gap-1.5">
-                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-start gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                       <span>{posError}</span>
                     </div>
                   )}
 
-                  {/* Big Checkout Action Button */}
-                  <Button
-                    type="button"
-                    onClick={handleCompleteSale}
-                    disabled={submitting || cart.length === 0 || !isPaymentBalanced}
-                    className="w-full py-2.5 text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md transition-all flex items-center justify-center gap-2"
-                  >
-                    {submitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        Generating Bill...
-                      </>
-                    ) : (
-                      <>
-                        <Receipt className="w-4 h-4" />
-                        Complete Sale & Issue Bill
-                      </>
-                    )}
-                  </Button>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        {advanceApplied > 0 ? "Grand Total (After Advance)" : "Grand Total"}
+                      </div>
+                      <div className="text-lg font-black text-[#176B3A] tabular-nums leading-tight">
+                        ₹{calculatedGrandTotal.toFixed(2)}
+                      </div>
+                      {advanceApplied > 0 && (
+                        <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                          Payable: ₹{remainingPayableAfterAdvance.toFixed(2)}
+                        </div>
+                      )}
+                    </div>
+
+                    <Button
+                      type="button"
+                      onClick={handleCompleteSale}
+                      disabled={submitting || cart.length === 0 || !isPaymentBalanced}
+                      className="flex-1 max-w-[230px] py-2.5 h-11 text-xs sm:text-sm font-bold bg-[#176B3A] hover:bg-[#12552e] text-white rounded-xl shadow-md shadow-[#176B3A]/20 transition-all flex items-center justify-center gap-1.5"
+                    >
+                      {submitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Generating...
+                        </>
+                      ) : (
+                        <>
+                          <Receipt className="w-4 h-4" />
+                          Complete Sale
+                        </>
+                      )}
+                    </Button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 

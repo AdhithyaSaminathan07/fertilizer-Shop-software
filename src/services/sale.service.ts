@@ -51,10 +51,13 @@ export async function generateInvoiceNumber(): Promise<string> {
 export async function createSale(
   input: ISaleCreateInput,
   userId: string,
-  userName?: string
+  userName?: string,
+  externalSession?: mongoose.ClientSession
 ): Promise<ISaleDocument> {
-  const session = await mongoose.startSession();
-  session.startTransaction();
+  const session = externalSession || (await mongoose.startSession());
+  if (!externalSession) {
+    session.startTransaction();
+  }
 
   try {
     if (!input.items || input.items.length === 0) {
@@ -727,13 +730,19 @@ export async function createSale(
       { session }
     );
 
-    await session.commitTransaction();
+    if (!externalSession) {
+      await session.commitTransaction();
+    }
     return createdSale;
   } catch (error) {
-    await session.abortTransaction();
+    if (!externalSession) {
+      await session.abortTransaction();
+    }
     throw error;
   } finally {
-    session.endSession();
+    if (!externalSession) {
+      session.endSession();
+    }
   }
 }
 
@@ -993,12 +1002,18 @@ export async function getSales(params: ISalesFilterParams) {
   if (fromDate || toDate) {
     filter.invoiceDate = {};
     if (fromDate) {
-      filter.invoiceDate.$gte = new Date(fromDate);
+      filter.invoiceDate.$gte = /^\d{4}-\d{2}-\d{2}$/.test(fromDate.trim())
+        ? new Date(`${fromDate.trim()}T00:00:00.000+05:30`)
+        : new Date(fromDate);
     }
     if (toDate) {
-      const end = new Date(toDate);
-      end.setHours(23, 59, 59, 999);
-      filter.invoiceDate.$lte = end;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(toDate.trim())) {
+        filter.invoiceDate.$lte = new Date(`${toDate.trim()}T23:59:59.999+05:30`);
+      } else {
+        const end = new Date(toDate);
+        end.setHours(23, 59, 59, 999);
+        filter.invoiceDate.$lte = end;
+      }
     }
   }
 

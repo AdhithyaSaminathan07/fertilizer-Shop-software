@@ -17,14 +17,31 @@ import {
   FileText,
   Settings,
   Receipt,
+  Search,
+  X,
+  Check,
+  UserPlus,
+  ShoppingCart,
+  ArrowRight,
+  Clock,
+  CreditCard,
+  Banknote,
+  Smartphone,
+  BookOpenText,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { QuickCustomerDialog } from "@/components/billing/quick-customer-dialog";
+import {
+  getKolkataTodayYmd,
+  toKolkataYmd,
+  calculateRentalDaysSafe,
+} from "@/lib/rental-date";
 import {
   RentalAgreementDialog,
   type RentalShopDetails,
@@ -32,15 +49,18 @@ import {
   formatRentalDateIST,
   formatRentalCurrency,
 } from "@/components/rentals/rental-agreement-dialog";
+import type { ICustomer } from "@/types/customer";
+import type { ISale, SalePaymentMethod } from "@/types/sale";
 import type {
   IEquipmentRental,
   IRentalEquipment,
   EquipmentReturnCondition,
 } from "@/types/rental";
 
-interface DraftEquipmentRow {
-  rowKey: string;
+interface SelectedRentalEquipmentItem {
   equipmentId: string;
+  name: string;
+  code?: string;
   dailyRate: string;
 }
 
@@ -53,54 +73,20 @@ interface ReturnItemRowState {
   returnCondition: EquipmentReturnCondition;
 }
 
-function getTodayISTInput(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-}
+type EquipmentAvailabilityFilter = "ALL" | "AVAILABLE" | "RENTED";
 
-function toISTDateInput(value?: string | Date | null): string {
-  if (!value) return getTodayISTInput();
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return getTodayISTInput();
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d);
-}
-
-function calculateDaysPreview(
-  issueDate: string | Date,
-  returnDateStr: string
-): number {
-  const issueStr = toISTDateInput(issueDate);
-  const [iy, im, id] = issueStr.split("-").map(Number);
-  const [ry, rm, rd] = returnDateStr.split("-").map(Number);
-  if (!iy || !im || !id || !ry || !rm || !rd) return 1;
-  const issueUtc = Date.UTC(iy, im - 1, id);
-  const returnUtc = Date.UTC(ry, rm - 1, rd);
-  const diffDays = Math.round((returnUtc - issueUtc) / 86400000);
-  return Math.max(1, diffDays);
-}
-
-function createEmptyRow(index: number): DraftEquipmentRow {
-  return {
-    rowKey: `row-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
-    equipmentId: "",
-    dailyRate: "",
-  };
+function round2(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
 }
 
 interface RentModeWorkspaceProps {
-  onCreateBill: (rental: IEquipmentRental) => void;
+  onCreateBill?: (rental: IEquipmentRental) => void;
+  onReturnComplete?: (sale: ISale | null, rental: IEquipmentRental) => void;
 }
 
-export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
+export function RentModeWorkspace({
+  onReturnComplete,
+}: RentModeWorkspaceProps) {
   const toast = useToast();
 
   const [equipment, setEquipment] = useState<IRentalEquipment[]>([]);
@@ -110,13 +96,29 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
   });
   const [loading, setLoading] = useState(true);
 
-  // Issue Equipment Form State
+  // Discovery Search & Filter
+  const [equipmentSearch, setEquipmentSearch] = useState("");
+  const [availabilityFilter, setAvailabilityFilter] =
+    useState<EquipmentAvailabilityFilter>("ALL");
+
+  // Rental Cart & Checkout State
+  const [selectedItems, setSelectedItems] = useState<
+    SelectedRentalEquipmentItem[]
+  >([]);
+  const [mobileRentalSheetOpen, setMobileRentalSheetOpen] = useState(false);
+
+  // Customer Details State
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
-  const [issueDate, setIssueDate] = useState(getTodayISTInput);
-  const [equipmentRows, setEquipmentRows] = useState<DraftEquipmentRow[]>(() => [
-    createEmptyRow(0),
-  ]);
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [matchingCustomers, setMatchingCustomers] = useState<ICustomer[]>([]);
+  const [selectedCustomer, setSelectedCustomer] = useState<ICustomer | null>(
+    null
+  );
+  const [showQuickCustomerModal, setShowQuickCustomerModal] = useState(false);
+
+  // Rental Issue State
+  const [issueDate, setIssueDate] = useState(() => getKolkataTodayYmd());
   const [agreementAccepted, setAgreementAccepted] = useState(false);
   const [issuing, setIssuing] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
@@ -132,8 +134,15 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
   const [returnNotes, setReturnNotes] = useState("");
   const [returning, setReturning] = useState(false);
   const [returnError, setReturnError] = useState<string | null>(null);
-  const [lastReturnedRental, setLastReturnedRental] =
-    useState<IEquipmentRental | null>(null);
+
+  // Return Payment State (matches Sales Billing)
+  const [returnCustomer, setReturnCustomer] = useState<ICustomer | null>(null);
+  const [returnPaymentMode, setReturnPaymentMode] =
+    useState<SalePaymentMethod>("CASH");
+  const [returnSplitAllocations, setReturnSplitAllocations] = useState<
+    Array<{ method: "CASH" | "UPI" | "CREDIT"; amount: number | "" }>
+  >([]);
+  const [returnUpiRef, setReturnUpiRef] = useState("");
 
   // Agreement Dialog State
   const [agreementRental, setAgreementRental] =
@@ -190,84 +199,133 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
     loadRentData();
   }, [loadRentData]);
 
-  const availableEquipment = useMemo(
-    () =>
-      equipment.filter(
-        (item) => item.status === "ACTIVE" && item.availability === "AVAILABLE"
-      ),
+  // Debounced customer autocomplete
+  useEffect(() => {
+    const q = customerSearch.trim();
+    if (q.length < 2) {
+      setMatchingCustomers([]);
+      return;
+    }
+
+    let ignore = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/customers?autocomplete=true&search=${encodeURIComponent(q)}`
+        );
+        const data = await res.json();
+        if (!ignore && res.ok && data.data?.customers) {
+          setMatchingCustomers(data.data.customers);
+        }
+      } catch {
+        // Ignore transient search error
+      }
+    }, 250);
+
+    return () => {
+      ignore = true;
+      clearTimeout(timer);
+    };
+  }, [customerSearch]);
+
+  const activeEquipmentList = useMemo(
+    () => equipment.filter((item) => item.status === "ACTIVE"),
     [equipment]
   );
 
-  const selectedIds = useMemo(
+  const availableEquipment = useMemo(
     () =>
-      new Set(
-        equipmentRows.map((r) => r.equipmentId).filter((id) => Boolean(id))
-      ),
-    [equipmentRows]
+      activeEquipmentList.filter((item) => item.availability === "AVAILABLE"),
+    [activeEquipmentList]
   );
 
-  const selectedSummaryItems = useMemo(() => {
-    return equipmentRows
-      .filter((row) => Boolean(row.equipmentId))
-      .map((row) => {
-        const eq = equipment.find((e) => (e._id || e.id) === row.equipmentId);
-        const rateNum = Number(row.dailyRate);
-        return {
-          rowKey: row.rowKey,
-          equipmentId: row.equipmentId,
-          name: eq?.name || "Equipment",
-          code: eq?.code,
-          dailyRate: Number.isFinite(rateNum) && rateNum >= 0 ? rateNum : 0,
-        };
-      });
-  }, [equipmentRows, equipment]);
+  const filteredEquipment = useMemo(() => {
+    const q = equipmentSearch.trim().toLowerCase();
+    return activeEquipmentList.filter((item) => {
+      if (
+        availabilityFilter === "AVAILABLE" &&
+        item.availability !== "AVAILABLE"
+      ) {
+        return false;
+      }
+      if (availabilityFilter === "RENTED" && item.availability !== "RENTED") {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.code || "").toLowerCase().includes(q) ||
+        (item.notes || "").toLowerCase().includes(q)
+      );
+    });
+  }, [activeEquipmentList, availabilityFilter, equipmentSearch]);
+
+  const selectedIds = useMemo(
+    () => new Set(selectedItems.map((item) => item.equipmentId)),
+    [selectedItems]
+  );
 
   const combinedDailyTotal = useMemo(
     () =>
       Math.round(
-        selectedSummaryItems.reduce((sum, it) => sum + it.dailyRate, 0) * 100
+        selectedItems.reduce((sum, it) => {
+          const parsed = Number(it.dailyRate);
+          return sum + (Number.isFinite(parsed) && parsed > 0 ? parsed : 0);
+        }, 0) * 100
       ) / 100,
-    [selectedSummaryItems]
+    [selectedItems]
   );
 
-  const handleRowEquipmentChange = (rowKey: string, equipId: string) => {
-    const chosen = equipment.find((e) => (e._id || e.id) === equipId);
-    setEquipmentRows((prev) =>
-      prev.map((row) =>
-        row.rowKey === rowKey
-          ? {
-              ...row,
-              equipmentId: equipId,
-              dailyRate: chosen ? String(chosen.dailyRate) : "",
-            }
-          : row
-      )
-    );
-  };
-
-  const handleRowRateChange = (rowKey: string, value: string) => {
-    setEquipmentRows((prev) =>
-      prev.map((row) =>
-        row.rowKey === rowKey ? { ...row, dailyRate: value } : row
-      )
-    );
-  };
-
-  const handleAddRow = () => {
-    setEquipmentRows((prev) => [...prev, createEmptyRow(prev.length)]);
-  };
-
-  const handleRemoveRow = (rowKey: string) => {
-    setEquipmentRows((prev) => {
-      if (prev.length <= 1) {
-        return [createEmptyRow(0)];
-      }
-      return prev.filter((r) => r.rowKey !== rowKey);
+  const addEquipmentToCart = (item: IRentalEquipment) => {
+    const id = item._id || item.id;
+    if (item.status !== "ACTIVE" || item.availability !== "AVAILABLE") return;
+    setIssueError(null);
+    setSelectedItems((prev) => {
+      if (prev.some((x) => x.equipmentId === id)) return prev;
+      return [
+        ...prev,
+        {
+          equipmentId: id,
+          name: item.name,
+          code: item.code,
+          dailyRate: String(item.dailyRate),
+        },
+      ];
     });
   };
 
-  const handleIssueRental = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const removeEquipmentFromCart = (equipmentId: string) => {
+    setIssueError(null);
+    setSelectedItems((prev) =>
+      prev.filter((item) => item.equipmentId !== equipmentId)
+    );
+  };
+
+  const clearRentalCart = () => {
+    setIssueError(null);
+    setSelectedItems([]);
+  };
+
+  const updateEquipmentRate = (equipmentId: string, value: string) => {
+    setIssueError(null);
+    setSelectedItems((prev) =>
+      prev.map((item) =>
+        item.equipmentId === equipmentId ? { ...item, dailyRate: value } : item
+      )
+    );
+  };
+
+  const handleSelectExistingCustomer = (cust: ICustomer) => {
+    setSelectedCustomer(cust);
+    setCustomerName(cust.name);
+    setCustomerPhone(cust.phone || "");
+    setCustomerSearch("");
+    setMatchingCustomers([]);
+    setIssueError(null);
+  };
+
+  const handleIssueRental = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (issuing) return;
 
     const trimmedName = customerName.trim();
@@ -276,15 +334,14 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
       return;
     }
 
-    const validRows = equipmentRows.filter((r) => Boolean(r.equipmentId));
-    if (validRows.length === 0) {
+    if (selectedItems.length === 0) {
       setIssueError("Please select at least one available equipment item.");
       return;
     }
 
     const seen = new Set<string>();
     const payloadItems: { equipmentId: string; dailyRate: number }[] = [];
-    for (const row of validRows) {
+    for (const row of selectedItems) {
       if (seen.has(row.equipmentId)) {
         setIssueError("Duplicate equipment cannot be selected in one rental.");
         return;
@@ -333,9 +390,12 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
       setLastIssuedRental(created);
       setCustomerName("");
       setCustomerPhone("");
-      setIssueDate(getTodayISTInput());
-      setEquipmentRows([createEmptyRow(0)]);
+      setSelectedCustomer(null);
+      setCustomerSearch("");
+      setIssueDate(getKolkataTodayYmd());
+      setSelectedItems([]);
       setAgreementAccepted(false);
+      setMobileRentalSheetOpen(false);
 
       toast.success(
         `${created.rentalNumber} issued (${payloadItems.length} ${
@@ -353,8 +413,8 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
     }
   };
 
-  const openReturnDialog = (rental: IEquipmentRental) => {
-    const today = getTodayISTInput();
+  const openReturnDialog = async (rental: IEquipmentRental) => {
+    const today = getKolkataTodayYmd();
     const items = getRentalItemsList(rental);
     const initialRows: ReturnItemRowState[] = items.map((item) => ({
       equipmentId: item.equipmentId,
@@ -369,12 +429,43 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
     setReturnItemRows(initialRows);
     setReturnNotes("");
     setReturnError(null);
+    setReturnCustomer(null);
+    setReturnPaymentMode("CASH");
+    setReturnSplitAllocations([]);
+    setReturnUpiRef("");
+
+    // Auto-lookup matching customer for Advance / Credit support
+    const query = (rental.customerPhone || rental.customerName || "").trim();
+    if (query) {
+      try {
+        const res = await fetch(
+          `/api/customers?autocomplete=true&search=${encodeURIComponent(query)}`
+        );
+        const json = await res.json().catch(() => null);
+        const list: ICustomer[] = json?.data?.customers || [];
+        const cleanPhone = (rental.customerPhone || "").replace(/[\s-]/g, "");
+        const matched =
+          (cleanPhone
+            ? list.find((c) => (c.phone || "").replace(/[\s-]/g, "") === cleanPhone)
+            : undefined) ||
+          list.find(
+            (c) =>
+              c.name.trim().toLowerCase() ===
+              rental.customerName.trim().toLowerCase()
+          );
+        if (matched) {
+          setReturnCustomer(matched);
+        }
+      } catch {
+        // Non-blocking lookup
+      }
+    }
   };
 
   const returnCalculatedRows = useMemo(() => {
     if (!returningRental) return [];
     return returnItemRows.map((row) => {
-      const days = calculateDaysPreview(
+      const { days } = calculateRentalDaysSafe(
         returningRental.issueDate,
         row.returnDate
       );
@@ -400,6 +491,139 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
     [returnItemRows]
   );
 
+  // Derived Return Payment & Advance Calculations (matches Sales Billing)
+  const returnCustomerAdvance = returnCustomer
+    ? round2(Number((returnCustomer as any).advanceBalance ?? 0))
+    : 0;
+  const returnAdvanceApplied =
+    returnCustomerAdvance > 0
+      ? round2(Math.min(returnCustomerAdvance, returnGrandTotal))
+      : 0;
+  const returnPayableAfterAdvance = round2(
+    Math.max(0, returnGrandTotal - returnAdvanceApplied)
+  );
+  const returnCashAmount =
+    returnPayableAfterAdvance <= 0
+      ? 0
+      : returnPaymentMode === "CASH"
+      ? returnPayableAfterAdvance
+      : returnPaymentMode === "SPLIT"
+      ? round2(
+          Number(
+            returnSplitAllocations.find((a) => a.method === "CASH")?.amount || 0
+          )
+        )
+      : 0;
+  const returnUpiAmount =
+    returnPayableAfterAdvance <= 0
+      ? 0
+      : returnPaymentMode === "UPI"
+      ? returnPayableAfterAdvance
+      : returnPaymentMode === "SPLIT"
+      ? round2(
+          Number(
+            returnSplitAllocations.find((a) => a.method === "UPI")?.amount || 0
+          )
+        )
+      : 0;
+  const returnCreditAmount =
+    returnPayableAfterAdvance <= 0
+      ? 0
+      : returnPaymentMode === "CREDIT"
+      ? returnPayableAfterAdvance
+      : returnPaymentMode === "SPLIT"
+      ? round2(
+          Number(
+            returnSplitAllocations.find((a) => a.method === "CREDIT")?.amount ||
+              0
+          )
+        )
+      : 0;
+
+  const returnAllocatedSum = round2(
+    returnCashAmount + returnUpiAmount + returnCreditAmount
+  );
+  const returnPaymentRemaining = round2(
+    returnPayableAfterAdvance - returnAllocatedSum
+  );
+  const isReturnPaymentBalanced =
+    returnPayableAfterAdvance <= 0
+      ? true
+      : returnPaymentMode === "SPLIT"
+      ? returnSplitAllocations.length > 0 &&
+        Math.abs(returnPaymentRemaining) <= 0.01
+      : Math.abs(returnPaymentRemaining) <= 0.01;
+
+  const returnAmountPaidNow = round2(
+    returnCashAmount + returnUpiAmount + returnAdvanceApplied
+  );
+  const returnPaymentStatusLabel =
+    returnGrandTotal <= 0
+      ? "Paid"
+      : returnAdvanceApplied >= returnGrandTotal - 0.01 &&
+        returnCashAmount + returnUpiAmount === 0
+      ? "Advance Settled"
+      : returnCreditAmount <= 0.01
+      ? "Paid"
+      : returnAmountPaidNow > 0
+      ? "Partially Paid"
+      : "Credit";
+
+  const hasIdentifiableReturnCustomer = Boolean(
+    returnCustomer ||
+      (returningRental?.customerPhone &&
+        returningRental.customerPhone.trim().length > 0)
+  );
+
+  const handleAddReturnSplitMethod = (method: "CASH" | "UPI" | "CREDIT") => {
+    setReturnError(null);
+    if (method === "CREDIT" && !hasIdentifiableReturnCustomer) {
+      setReturnError(
+        "Link or register a customer with phone before adding Credit."
+      );
+      return;
+    }
+    setReturnSplitAllocations((prev) => {
+      if (prev.some((a) => a.method === method)) return prev;
+      const currentSum = round2(
+        prev.reduce((sum, a) => sum + Number(a.amount || 0), 0)
+      );
+      const suggested = Math.max(
+        0,
+        round2(returnGrandTotal - returnAdvanceApplied - currentSum)
+      );
+      return [...prev, { method, amount: suggested }];
+    });
+  };
+
+  const handleUpdateReturnSplitAmount = (
+    method: "CASH" | "UPI" | "CREDIT",
+    rawValue: string
+  ) => {
+    setReturnError(null);
+    if (rawValue === "") {
+      setReturnSplitAllocations((prev) =>
+        prev.map((a) => (a.method === method ? { ...a, amount: "" } : a))
+      );
+      return;
+    }
+    const parsed = parseFloat(rawValue);
+    const safeAmount = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+    setReturnSplitAllocations((prev) =>
+      prev.map((a) => (a.method === method ? { ...a, amount: safeAmount } : a))
+    );
+  };
+
+  const handleRemoveReturnSplitMethod = (
+    method: "CASH" | "UPI" | "CREDIT"
+  ) => {
+    setReturnError(null);
+    setReturnSplitAllocations((prev) => prev.filter((a) => a.method !== method));
+    if (method === "UPI") {
+      setReturnUpiRef("");
+    }
+  };
+
   const handleReturnItemChange = (
     equipmentId: string,
     patch: Partial<Pick<ReturnItemRowState, "returnDate" | "returnCondition">>
@@ -415,7 +639,7 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
     e.preventDefault();
     if (!returningRental || returning) return;
 
-    const issueStr = toISTDateInput(returningRental.issueDate);
+    const issueStr = toKolkataYmd(returningRental.issueDate);
     for (const row of returnItemRows) {
       if (!row.returnDate || row.returnDate < issueStr) {
         setReturnError(
@@ -425,10 +649,31 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
       }
     }
 
+    if (!isReturnPaymentBalanced) {
+      setReturnError(
+        `Payment breakdown (₹${returnAllocatedSum.toFixed(
+          2
+        )}) must match payable amount (₹${returnPayableAfterAdvance.toFixed(2)}).`
+      );
+      return;
+    }
+
+    if (returnCreditAmount > 0 && !hasIdentifiableReturnCustomer) {
+      setReturnError(
+        "Link or register a customer with phone before issuing Credit."
+      );
+      return;
+    }
+
     setReturnError(null);
     setReturning(true);
     try {
       const rentalId = returningRental._id || returningRental.id;
+      const effectiveMethod: SalePaymentMethod =
+        returnPayableAfterAdvance <= 0 && returnAdvanceApplied > 0
+          ? "ADVANCE"
+          : returnPaymentMode;
+
       const res = await fetch(`/api/rentals/${rentalId}/return`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -440,6 +685,14 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
           })),
           amountReceived: 0,
           notes: returnNotes.trim(),
+          customerId: returnCustomer?._id || undefined,
+          payment: {
+            method: effectiveMethod,
+            cashAmount: returnCashAmount,
+            upiAmount: returnUpiAmount,
+            upiReference: returnUpiRef.trim() || undefined,
+            creditAmount: returnCreditAmount,
+          },
         }),
       });
       const json = await res.json();
@@ -448,16 +701,19 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
       }
 
       const returnedDoc: IEquipmentRental = json.data.rental;
-      setLastReturnedRental(returnedDoc);
+      const createdSale: ISale | null = json.data.sale || null;
 
       toast.success(
         anyDamagedInReturn
-          ? `${returningRental.rentalNumber} returned. Damaged item(s) marked inactive until reactivated in Settings.`
-          : `${returningRental.rentalNumber} returned. Click Create Bill to generate invoice.`,
-        "Equipment returned"
+          ? `${returningRental.rentalNumber} returned & billed. Damaged item(s) marked inactive.`
+          : `${returningRental.rentalNumber} returned & invoice issued.`,
+        "Return & Payment Complete"
       );
       setReturningRental(null);
       await loadRentData();
+      if (onReturnComplete) {
+        onReturnComplete(createdSale, returnedDoc);
+      }
     } catch (error) {
       setReturnError(
         error instanceof Error ? error.message : "Failed to return equipment"
@@ -467,387 +723,676 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Post-Return Create Bill Banner */}
-      {lastReturnedRental && (
-        <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs">
-          <div className="space-y-0.5 text-xs text-emerald-900">
-            <div className="text-sm font-bold text-[#176B3A] flex items-center gap-1.5">
-              <CheckCircle2 className="h-4 w-4" />
-              {lastReturnedRental.rentalNumber} Returned Successfully
+  const renderRentalCartAndCheckout = (inPopup: boolean) => (
+    <div className="space-y-3">
+      {/* 1. Rental Cart */}
+      <Card className="border-slate-200 shadow-xs overflow-hidden bg-white">
+        <CardHeader className="py-2 px-3 border-b border-slate-100 flex flex-row items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Wrench className="w-4 h-4 text-[#176B3A]" />
+            <CardTitle className="text-xs sm:text-sm font-semibold text-slate-800">
+              Rental Cart ({selectedItems.length})
+            </CardTitle>
+          </div>
+          {selectedItems.length > 0 && !inPopup && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={clearRentalCart}
+              className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 h-7 px-2"
+            >
+              <Trash2 className="w-3.5 h-3.5 mr-1" />
+              Clear
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent className="p-0">
+          {selectedItems.length === 0 ? (
+            <div className="py-5 px-3 text-center text-slate-400 flex flex-col items-center gap-1">
+              <Wrench className="w-5 h-5 text-slate-300" />
+              <p className="text-xs font-medium text-slate-500">
+                No equipment selected. Tap Add on any available item.
+              </p>
             </div>
-            <p>
-              Customer: <strong>{lastReturnedRental.customerName}</strong> •
-              Total Rental Charge:{" "}
-              <strong>
-                {formatRentalCurrency(lastReturnedRental.totalAmount ?? 0)}
-              </strong>
-              . Click <strong>Create Bill</strong> to prefill and issue the
-              invoice.
-            </p>
+          ) : (
+            <div
+              className={`divide-y divide-slate-100 ${
+                inPopup ? "" : "max-h-[260px] overflow-y-auto"
+              }`}
+            >
+              {selectedItems.map((item) => (
+                <div
+                  key={item.equipmentId}
+                  className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50/70"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-slate-900 truncate">
+                      {item.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {item.code ? `Code: ${item.code} • ` : ""}Qty: 1 unit
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[11px] text-slate-400">₹</span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="0.01"
+                        aria-label={`Daily rate for ${item.name}`}
+                        value={item.dailyRate}
+                        onChange={(e) =>
+                          updateEquipmentRate(item.equipmentId, e.target.value)
+                        }
+                        className="w-20 h-7 text-right text-xs font-semibold border border-slate-200 rounded-md px-1.5 bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                      />
+                      <span className="text-[10px] text-slate-400">/d</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeEquipmentFromCart(item.equipmentId)}
+                      aria-label={`Remove ${item.name}`}
+                      className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 2. Customer + Rental Details + Summary */}
+      <div className="bg-white border border-slate-200 rounded-xl shadow-xs divide-y divide-slate-100">
+        {/* Customer Details */}
+        <div className="p-2.5 sm:p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-800">
+              <User className="w-4 h-4 text-[#176B3A]" />
+              <span>Customer Details</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setShowQuickCustomerModal(true)}
+              className="text-xs h-7 px-2 border-emerald-300 text-emerald-800 hover:bg-emerald-50 shrink-0"
+            >
+              <UserPlus className="w-3.5 h-3.5 mr-1" />
+              New
+            </Button>
+          </div>
+
+          {/* Existing Customer Quick Search */}
+          {selectedCustomer ? (
+            <div className="px-2.5 py-1.5 bg-emerald-50/70 border border-emerald-200 rounded-lg flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-emerald-950 truncate">
+                  {selectedCustomer.name}
+                </div>
+                <div className="text-[11px] text-emerald-800 truncate">
+                  {selectedCustomer.phone}
+                  {selectedCustomer.village ? ` • ${selectedCustomer.village}` : ""}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCustomer(null)}
+                aria-label="Unlink selected customer"
+                className="text-slate-400 hover:text-slate-600 p-1 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+                placeholder="Search existing customer (name/phone)..."
+                className="pl-8 h-8 text-xs"
+              />
+              {matchingCustomers.length > 0 && (
+                <div className="absolute z-20 w-full bg-white border border-slate-200 rounded-lg shadow-lg max-h-36 overflow-y-auto mt-1 divide-y divide-slate-100">
+                  {matchingCustomers.map((c) => (
+                    <button
+                      key={c._id}
+                      type="button"
+                      onClick={() => handleSelectExistingCustomer(c)}
+                      className="w-full text-left px-2.5 py-1.5 hover:bg-emerald-50 text-xs flex justify-between items-center gap-2"
+                    >
+                      <span className="font-semibold text-slate-900 truncate">
+                        {c.name}
+                      </span>
+                      <span className="text-[11px] text-slate-500 shrink-0">
+                        {c.phone}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-slate-600">
+                Customer Name <span className="text-rose-500">*</span>
+              </label>
+              <Input
+                value={customerName}
+                onChange={(e) => {
+                  setCustomerName(e.target.value);
+                  if (selectedCustomer && e.target.value !== selectedCustomer.name) {
+                    setSelectedCustomer(null);
+                  }
+                }}
+                placeholder="Enter customer name"
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-slate-600">
+                Phone (Optional)
+              </label>
+              <Input
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="Mobile number"
+                className="h-8 text-xs"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Rental Details & Summary */}
+        <div className="p-2.5 sm:p-3 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-xs sm:text-sm text-slate-800 flex items-center gap-1.5">
+              <Calendar className="w-4 h-4 text-[#176B3A]" />
+              Rental Summary
+            </span>
+            <input
+              type="date"
+              aria-label="Issue Date"
+              value={issueDate}
+              onChange={(e) => setIssueDate(e.target.value)}
+              className="h-7 text-xs font-medium border border-slate-200 rounded-md px-2 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+            />
+          </div>
+
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-slate-600">
+              <span>Selected Equipment</span>
+              <span className="font-semibold text-slate-900">
+                {selectedItems.length} {selectedItems.length === 1 ? "item" : "items"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-600">
+              <span>Combined Daily Rate</span>
+              <span className="font-bold text-[#176B3A] tabular-nums">
+                {formatRentalCurrency(combinedDailyTotal)} / day
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-600">
+              <span>Rental Duration</span>
+              <span className="font-medium text-slate-800">
+                Calendar Days (Min. 1 day)
+              </span>
+            </div>
+            <div className="border-t border-emerald-200/80 pt-1.5 flex items-center justify-between">
+              <span className="font-bold text-emerald-950">
+                Estimated (Day 1)
+              </span>
+              <span className="text-base font-extrabold text-[#176B3A] tabular-nums">
+                {formatRentalCurrency(combinedDailyTotal)}
+              </span>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500 flex items-start gap-1.5 leading-snug">
+            <Clock className="w-3.5 h-3.5 text-[#176B3A] shrink-0 mt-0.5" />
+            <span>
+              Final rental charges are calculated on return based on calendar
+              days from Issue Date to Return Date.
+            </span>
+          </p>
+
+          <label className="inline-flex items-start gap-2 text-[11px] text-slate-700 cursor-pointer select-none pt-0.5">
+            <input
+              type="checkbox"
+              checked={agreementAccepted}
+              onChange={(e) => setAgreementAccepted(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[#176B3A] focus:ring-[#176B3A]"
+            />
+            <span>
+              Customer accepts responsibility for returning all listed equipment
+              in good condition and paying daily charges until return.
+            </span>
+          </label>
+
+          {!inPopup && (
+            <>
+              {issueError && (
+                <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                  {issueError}
+                </div>
+              )}
+
+              <Button
+                type="button"
+                onClick={() => handleIssueRental()}
+                disabled={
+                  issuing ||
+                  availableEquipment.length === 0 ||
+                  selectedItems.length === 0
+                }
+                className="w-full py-2.5 text-sm font-bold bg-[#176B3A] hover:bg-[#12552e] text-white rounded-xl shadow-md transition-all flex items-center justify-center gap-2"
+              >
+                {issuing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Issuing Rental...
+                  </>
+                ) : (
+                  <>
+                    <Wrench className="w-4 h-4" />
+                    Issue Rental
+                  </>
+                )}
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+
+      {/* Last Issued Rental Quick Print Banner */}
+      {lastIssuedRental && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="text-xs text-emerald-900">
+            <span className="font-semibold">
+              Issued {lastIssuedRental.rentalNumber}
+            </span>{" "}
+            ({getRentalItemsList(lastIssuedRental).length}{" "}
+            {getRentalItemsList(lastIssuedRental).length === 1
+              ? "item"
+              : "items"}
+            ) to {lastIssuedRental.customerName} — Combined{" "}
+            {formatRentalCurrency(lastIssuedRental.dailyRate)}/day.
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setAgreementRental(lastReturnedRental)}
-              className="bg-white border-emerald-300 text-emerald-800"
+              onClick={() => setAgreementRental(lastIssuedRental)}
+              className="border-emerald-300 bg-white text-[#176B3A] hover:bg-emerald-50"
             >
-              <FileText className="h-3.5 w-3.5 mr-1" />
-              Agreement
+              <Printer className="h-3.5 w-3.5 mr-1.5" />
+              Print Agreement
             </Button>
-            <Button
+            <button
               type="button"
-              size="sm"
-              onClick={() => onCreateBill(lastReturnedRental)}
-              className="bg-[#176B3A] hover:bg-[#12552e] text-white"
+              onClick={() => setLastIssuedRental(null)}
+              aria-label="Dismiss issued banner"
+              className="p-1 text-emerald-700 hover:bg-emerald-100 rounded"
             >
-              <Receipt className="h-3.5 w-3.5 mr-1.5" />
-              Create Bill
-            </Button>
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       )}
 
-      {/* Issue Equipment Form */}
-      <Card className="p-4 sm:p-5 border-slate-200 bg-white">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 mb-4 border-b border-slate-100">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              <Wrench className="h-4 w-4 text-[#176B3A]" />
-              Issue Equipment Rental
-            </h2>
-            <p className="text-xs text-slate-500">
-              Select one or more available equipment items to issue under a
-              single rental number.
-            </p>
-          </div>
+      {/* Rental POS Layout: Left Equipment Grid, Right Rental Cart & Checkout on md+ */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 lg:gap-4 items-start">
+        {/* LEFT COLUMN: Equipment Discovery */}
+        <div className="md:col-span-7 lg:col-span-8 min-w-0 w-full space-y-3">
+          {/* Search + Rental History Link */}
           <div className="flex items-center gap-2">
-            <Badge className="bg-slate-100 text-slate-700 border border-slate-200">
-              {selectedSummaryItems.length} Selected
-            </Badge>
-            <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200">
-              {availableEquipment.length} Available
-            </Badge>
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#176B3A] pointer-events-none" />
+              <Input
+                value={equipmentSearch}
+                onChange={(e) => setEquipmentSearch(e.target.value)}
+                placeholder="Search rental equipment by name or code..."
+                className="pl-10 pr-9 h-10 rounded-xl bg-white border-slate-200 shadow-2xs text-xs sm:text-sm w-full focus:border-[#176B3A]"
+              />
+              {equipmentSearch && (
+                <button
+                  type="button"
+                  onClick={() => setEquipmentSearch("")}
+                  aria-label="Clear equipment search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
             <Link
               href="/rentals"
-              className="text-xs font-semibold text-[#176B3A] hover:underline ml-1"
+              className="shrink-0 inline-flex items-center gap-1 px-3 h-10 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-xs font-semibold text-[#176B3A] transition-colors"
             >
-              Rental History →
+              <span>History</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
+
+          {/* Availability Filter Chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full py-0.5">
+            {(
+              [
+                { key: "ALL", label: `All (${activeEquipmentList.length})` },
+                {
+                  key: "AVAILABLE",
+                  label: `Available (${availableEquipment.length})`,
+                },
+                {
+                  key: "RENTED",
+                  label: `Rented (${
+                    activeEquipmentList.filter((e) => e.availability === "RENTED")
+                      .length
+                  })`,
+                },
+              ] as const
+            ).map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => setAvailabilityFilter(chip.key)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all shrink-0 ${
+                  availabilityFilter === chip.key
+                    ? "bg-[#176B3A] text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Equipment Grid */}
+          {loading ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
+              {[0, 1, 2, 3].map((i) => (
+                <Skeleton key={i} className="h-44 rounded-2xl" />
+              ))}
+            </div>
+          ) : filteredEquipment.length === 0 ? (
+            <div className="py-10 px-4 text-center bg-white rounded-2xl border border-slate-200 space-y-2">
+              <Wrench className="w-7 h-7 mx-auto text-slate-300" />
+              <p className="text-sm font-semibold text-slate-700">
+                {activeEquipmentList.length === 0
+                  ? "No active rental equipment registered"
+                  : "No matching equipment"}
+              </p>
+              <p className="text-xs text-slate-500">
+                {activeEquipmentList.length === 0
+                  ? "Register sprayers, drones, or tools in Settings to start renting."
+                  : "Try clearing your search or switching availability filters."}
+              </p>
+              {activeEquipmentList.length === 0 && (
+                <Link
+                  href="/settings?section=equipment"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#176B3A] hover:underline pt-1"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Manage Equipment in Settings
+                </Link>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
+              {filteredEquipment.map((item) => {
+                const eqId = item._id || item.id;
+                const isSelected = selectedIds.has(eqId);
+                const isAvailable = item.availability === "AVAILABLE";
+                const isRented = item.availability === "RENTED";
+
+                return (
+                  <div
+                    key={eqId}
+                    className={`rounded-2xl border bg-white overflow-hidden shadow-2xs transition-all flex flex-col justify-between ${
+                      isSelected
+                        ? "border-[#176B3A]/60 ring-1 ring-[#176B3A]/20"
+                        : "border-slate-200 hover:border-slate-300 hover:shadow-sm"
+                    }`}
+                  >
+                    {/* Visual Header */}
+                    <div
+                      className={`relative h-20 flex items-center justify-center border-b border-slate-100 ${
+                        isAvailable
+                          ? "bg-gradient-to-br from-[#EAF5EE] to-[#F7F9F6]"
+                          : "bg-slate-100/80"
+                      }`}
+                    >
+                      <Wrench
+                        className={`w-7 h-7 ${
+                          isAvailable ? "text-[#176B3A]" : "text-slate-400"
+                        }`}
+                      />
+                      <span
+                        className={`absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          isAvailable
+                            ? "bg-emerald-50 text-[#176B3A] border-emerald-200"
+                            : isRented
+                            ? "bg-amber-50 text-amber-700 border-amber-200"
+                            : "bg-rose-50 text-rose-700 border-rose-200"
+                        }`}
+                      >
+                        {isAvailable
+                          ? "Available"
+                          : isRented
+                          ? "Rented"
+                          : "Damaged"}
+                      </span>
+                    </div>
+
+                    {/* Body */}
+                    <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs sm:text-sm font-bold text-slate-900 leading-snug line-clamp-2">
+                          {item.name}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          {item.code ? `Code: ${item.code}` : "Rental Equipment"}
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-baseline justify-between gap-1">
+                          <span className="text-sm sm:text-base font-extrabold text-[#176B3A] tabular-nums">
+                            {formatRentalCurrency(item.dailyRate)}
+                            <span className="text-[10px] font-medium text-slate-500">
+                              /day
+                            </span>
+                          </span>
+                        </div>
+
+                        {isSelected ? (
+                          <button
+                            type="button"
+                            onClick={() => removeEquipmentFromCart(eqId)}
+                            className="w-full py-1.5 px-2.5 rounded-xl bg-emerald-50 border border-[#176B3A]/40 text-[#176B3A] text-xs font-bold flex items-center justify-center gap-1 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition-colors"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Added</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!isAvailable}
+                            onClick={() => addEquipmentToCart(item)}
+                            className={`w-full py-1.5 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-colors ${
+                              isAvailable
+                                ? "bg-[#176B3A] hover:bg-[#12552e] text-white shadow-2xs"
+                                : "bg-slate-100 text-slate-400 cursor-not-allowed"
+                            }`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{isAvailable ? "Add" : isRented ? "In Use" : "Unavailable"}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {loading ? (
-          <div className="space-y-3">
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-24 w-full" />
-          </div>
-        ) : (
-          <form onSubmit={handleIssueRental} className="space-y-5">
-            {issueError && (
-              <div className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
-                {issueError}
-              </div>
-            )}
+        {/* RIGHT COLUMN (Tablet & Desktop): Rental Cart + Customer + Summary */}
+        <div className="hidden md:block md:col-span-5 lg:col-span-4 md:sticky md:top-2 min-w-0 w-full">
+          {renderRentalCartAndCheckout(false)}
+        </div>
+      </div>
 
-            {/* Customer Details */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700">
-                  Customer Name <span className="text-red-500">*</span>
-                </label>
-                <Input
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Enter customer name"
-                  required
-                />
+      {/* Mobile Sticky Rental Cart Bar */}
+      {selectedItems.length > 0 && !mobileRentalSheetOpen && (
+        <div className="md:hidden fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)] z-20">
+          <button
+            type="button"
+            onClick={() => setMobileRentalSheetOpen(true)}
+            className="w-full rounded-2xl bg-[#176B3A] text-white px-4 py-2.5 shadow-lg shadow-[#176B3A]/25 flex items-center justify-between gap-3 active:scale-[0.99] transition-transform"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-8 w-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                <ShoppingCart className="w-4 h-4" />
               </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700">
-                  Customer Phone
-                </label>
-                <Input
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  placeholder="Optional phone"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700">
-                  Issue Date <span className="text-red-500">*</span>
-                </label>
-                <Input
-                  type="date"
-                  value={issueDate}
-                  onChange={(e) => setIssueDate(e.target.value)}
-                  required
-                />
+              <div className="text-left min-w-0">
+                <div className="text-xs font-bold leading-tight">
+                  {selectedItems.length} equipment selected
+                </div>
+                <div className="text-[11px] text-emerald-100 tabular-nums">
+                  {formatRentalCurrency(combinedDailyTotal)}/day
+                </div>
               </div>
             </div>
+            <span className="inline-flex items-center gap-1 text-xs font-bold bg-white text-[#176B3A] px-3 py-1.5 rounded-xl shrink-0">
+              Issue Rental <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+        </div>
+      )}
 
-            {/* Equipment Selection + Summary */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              <div className="lg:col-span-7 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Equipment Selection
-                  </h3>
-                  {availableEquipment.length > 0 && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={handleAddRow}
-                      disabled={
-                        equipmentRows.length >= availableEquipment.length
-                      }
-                      className="border-[#176B3A] text-[#176B3A] hover:bg-emerald-50"
-                    >
-                      <Plus className="h-3.5 w-3.5 mr-1" />
-                      Add Equipment
-                    </Button>
-                  )}
+      {/* Mobile Floating Rental Cart & Checkout Popup */}
+      {mobileRentalSheetOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex items-end justify-center p-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]">
+          <div
+            onClick={() => setMobileRentalSheetOpen(false)}
+            className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs"
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Rental Cart and Issue"
+            className="relative z-10 flex flex-col w-full h-auto max-h-[85dvh] bg-[#F7F9F6] rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+          >
+            <div className="shrink-0 bg-white border-b border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+                  <Wrench className="w-4 h-4" />
                 </div>
-
-                {availableEquipment.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 p-5 text-center space-y-2">
-                    <p className="text-sm font-medium text-slate-800">
-                      No equipment is currently available for rental
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Register equipment or reactivate items in Settings.
-                    </p>
-                    <Link
-                      href="/settings?section=equipment"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#176B3A] hover:underline"
-                    >
-                      <Settings className="h-3.5 w-3.5" />
-                      Manage Equipment in Settings
-                    </Link>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {equipmentRows.map((row, idx) => {
-                      const rowOptions = availableEquipment.filter((eq) => {
-                        const eqId = eq._id || eq.id;
-                        return (
-                          eqId === row.equipmentId || !selectedIds.has(eqId)
-                        );
-                      });
-
-                      return (
-                        <div
-                          key={row.rowKey}
-                          className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 flex flex-col sm:flex-row sm:items-end gap-2.5"
-                        >
-                          <div className="flex-1 min-w-0 space-y-1">
-                            <label className="text-[11px] font-semibold text-slate-600">
-                              Equipment #{idx + 1}
-                            </label>
-                            <select
-                              value={row.equipmentId}
-                              onChange={(e) =>
-                                handleRowEquipmentChange(
-                                  row.rowKey,
-                                  e.target.value
-                                )
-                              }
-                              className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
-                            >
-                              <option value="">-- Select equipment --</option>
-                              {rowOptions.map((item) => {
-                                const itemId = item._id || item.id;
-                                return (
-                                  <option key={itemId} value={itemId}>
-                                    {item.name}
-                                    {item.code ? ` (${item.code})` : ""} — ₹
-                                    {item.dailyRate}/day
-                                  </option>
-                                );
-                              })}
-                            </select>
-                          </div>
-
-                          <div className="w-full sm:w-36 space-y-1">
-                            <label className="text-[11px] font-semibold text-slate-600">
-                              Daily Rate (₹)
-                            </label>
-                            <Input
-                              type="number"
-                              min="1"
-                              step="0.01"
-                              value={row.dailyRate}
-                              disabled={!row.equipmentId}
-                              onChange={(e) =>
-                                handleRowRateChange(row.rowKey, e.target.value)
-                              }
-                              placeholder="Rate/day"
-                              className="h-9 bg-white"
-                            />
-                          </div>
-
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleRemoveRow(row.rowKey)}
-                            disabled={
-                              equipmentRows.length === 1 && !row.equipmentId
-                            }
-                            aria-label="Remove equipment row"
-                            className="h-9 px-2.5 text-rose-600 border-slate-200 hover:bg-rose-50 shrink-0"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Rental Summary */}
-              <div className="lg:col-span-5 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
-                <div className="flex items-center justify-between border-b border-emerald-200/70 pb-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#176B3A]">
-                    Rental Summary
-                  </h3>
-                  <span className="text-xs text-slate-600">
-                    {selectedSummaryItems.length}{" "}
-                    {selectedSummaryItems.length === 1 ? "item" : "items"}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1 text-xs">
-                  <span className="text-slate-500">Customer:</span>
-                  <span className="font-semibold text-slate-900 text-right truncate">
-                    {customerName.trim() || "—"}
-                  </span>
-                  <span className="text-slate-500">Issue Date:</span>
-                  <span className="font-medium text-slate-900 text-right">
-                    {formatRentalDateIST(issueDate)}
-                  </span>
-                </div>
-
-                {selectedSummaryItems.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-2 text-center border-t border-emerald-200/60">
-                    Select equipment to preview daily rates.
-                  </p>
-                ) : (
-                  <div className="border-t border-emerald-200/70 pt-2">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr className="text-slate-500 border-b border-emerald-200/60">
-                          <th className="py-1 text-left font-medium">
-                            Equipment
-                          </th>
-                          <th className="py-1 text-right font-medium">
-                            Daily Rate
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-emerald-100">
-                        {selectedSummaryItems.map((it) => (
-                          <tr key={it.rowKey}>
-                            <td className="py-1.5 text-slate-800 font-medium">
-                              {it.name}
-                              {it.code && (
-                                <span className="text-slate-500 font-normal ml-1">
-                                  ({it.code})
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-1.5 text-right text-slate-900">
-                              {formatRentalCurrency(it.dailyRate)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot>
-                        <tr className="border-t border-emerald-300 font-bold text-[#176B3A]">
-                          <td className="pt-2">Combined Daily Rate</td>
-                          <td className="pt-2 text-right">
-                            {formatRentalCurrency(combinedDailyTotal)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-slate-100">
-              <label className="inline-flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={agreementAccepted}
-                  onChange={(e) => setAgreementAccepted(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#176B3A] focus:ring-[#176B3A]"
-                />
-                <span>
-                  Customer accepts responsibility for returning all listed
-                  equipment in good condition and paying daily rental charges
-                  until return.
+                <span className="text-sm font-bold text-slate-900 truncate">
+                  Rental Cart ({selectedItems.length})
                 </span>
-              </label>
-
-              <Button
-                type="submit"
-                disabled={
-                  issuing ||
-                  availableEquipment.length === 0 ||
-                  selectedSummaryItems.length === 0
-                }
-                className="bg-[#176B3A] hover:bg-[#12552e] text-white shrink-0 w-full sm:w-auto px-5"
-              >
-                {issuing && (
-                  <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {selectedItems.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={clearRentalCart}
+                    className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 h-8 px-2"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 mr-1" />
+                    Clear
+                  </Button>
                 )}
-                Issue Rental
-              </Button>
+                <button
+                  type="button"
+                  onClick={() => setMobileRentalSheetOpen(false)}
+                  aria-label="Close rental cart"
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-          </form>
-        )}
 
-        {lastIssuedRental && (
-          <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div className="text-xs text-emerald-900">
-              <span className="font-semibold">
-                Issued {lastIssuedRental.rentalNumber}
-              </span>{" "}
-              ({getRentalItemsList(lastIssuedRental).length}{" "}
-              {getRentalItemsList(lastIssuedRental).length === 1
-                ? "item"
-                : "items"}
-              ) to {lastIssuedRental.customerName} — Combined{" "}
-              {formatRentalCurrency(lastIssuedRental.dailyRate)}/day.
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5">
+              {renderRentalCartAndCheckout(true)}
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setAgreementRental(lastIssuedRental)}
-              className="border-emerald-300 bg-white text-[#176B3A] hover:bg-emerald-50 shrink-0 w-full sm:w-auto"
-            >
-              <Printer className="h-3.5 w-3.5 mr-1.5" />
-              Print Rental Agreement
-            </Button>
+
+            <div className="shrink-0 bg-white border-t border-slate-200 px-3.5 py-2.5 shadow-[0_-6px_20px_rgba(15,23,42,0.07)] space-y-2">
+              {issueError && (
+                <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                  {issueError}
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-slate-500">
+                    Combined Daily Rate
+                  </div>
+                  <div className="text-lg font-black text-[#176B3A] tabular-nums leading-tight">
+                    {formatRentalCurrency(combinedDailyTotal)}
+                    <span className="text-xs font-semibold text-slate-500">/day</span>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  onClick={() => handleIssueRental()}
+                  disabled={
+                    issuing ||
+                    availableEquipment.length === 0 ||
+                    selectedItems.length === 0
+                  }
+                  className="flex-1 max-w-[220px] py-2.5 h-11 text-xs font-bold bg-[#176B3A] hover:bg-[#12552e] text-white rounded-xl shadow-md shadow-[#176B3A]/20 flex items-center justify-center gap-1.5"
+                >
+                  {issuing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Issuing...
+                    </>
+                  ) : (
+                    <>
+                      <Wrench className="w-4 h-4" />
+                      Issue Rental
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
           </div>
-        )}
-      </Card>
+        </div>
+      )}
 
       {/* Active Rentals & Returns */}
-      <div className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">
-          Active Rentals ({activeRentals.length})
-        </h2>
+      <div className="space-y-3 pt-1">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm sm:text-base font-bold text-slate-900">
+            Active Rentals ({activeRentals.length})
+          </h2>
+          <Link
+            href="/rentals"
+            className="text-xs font-semibold text-[#176B3A] hover:underline"
+          >
+            Rental History →
+          </Link>
+        </div>
 
         {loading ? (
           <Card className="p-4 space-y-3 border-slate-200 bg-white">
@@ -855,12 +1400,12 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
             <Skeleton className="h-10 w-full" />
           </Card>
         ) : activeRentals.length === 0 ? (
-          <Card className="p-6 text-center border-slate-200 bg-white text-sm text-slate-500">
+          <Card className="p-5 text-center border-slate-200 bg-white text-xs sm:text-sm text-slate-500">
             No active rentals right now.
           </Card>
         ) : (
           <>
-            {/* Desktop Table */}
+            {/* Tablet & Desktop Table */}
             <Card className="hidden md:block overflow-hidden border-slate-200 bg-white">
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
@@ -958,18 +1503,18 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
             </Card>
 
             {/* Mobile Cards */}
-            <div className="grid grid-cols-1 gap-3 md:hidden">
+            <div className="grid grid-cols-1 gap-2.5 md:hidden">
               {activeRentals.map((r) => {
                 const rentalId = r._id || r.id;
                 const items = getRentalItemsList(r);
                 return (
                   <Card
                     key={rentalId}
-                    className="p-4 border-slate-200 bg-white space-y-3"
+                    className="p-3.5 border-slate-200 bg-white space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="font-semibold text-slate-900">
+                        <p className="font-semibold text-sm text-slate-900">
                           {r.rentalNumber}
                         </p>
                         <p className="text-xs text-slate-500">
@@ -1003,18 +1548,20 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
                           <span className="text-slate-700 font-medium">
                             {it.equipmentSnapshot.name}
                           </span>
-                          <span className="text-slate-900">
+                          <span className="text-slate-900 tabular-nums">
                             {formatRentalCurrency(it.dailyRate)}/day
                           </span>
                         </div>
                       ))}
                       <div className="flex justify-between text-xs font-bold text-[#176B3A] pt-1 border-t border-slate-100">
                         <span>Combined Daily Rate</span>
-                        <span>{formatRentalCurrency(r.dailyRate)}/day</span>
+                        <span className="tabular-nums">
+                          {formatRentalCurrency(r.dailyRate)}/day
+                        </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex items-center gap-2 pt-0.5">
                       <Button
                         type="button"
                         variant="outline"
@@ -1121,7 +1668,7 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
                       <Input
                         type="date"
                         value={row.returnDate}
-                        min={toISTDateInput(returningRental.issueDate)}
+                        min={toKolkataYmd(returningRental.issueDate)}
                         onChange={(e) =>
                           handleReturnItemChange(row.equipmentId, {
                             returnDate: e.target.value,
@@ -1165,20 +1712,331 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
               </div>
             )}
 
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 flex items-center justify-between">
-              <div>
-                <span className="text-xs font-semibold text-slate-700 block">
-                  Total Rental Amount ({returnCalculatedRows.length}{" "}
-                  {returnCalculatedRows.length === 1 ? "item" : "items"})
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  Invoice and payment will be completed via Create Bill after
-                  return.
+            {/* Total Rental Charge & Customer Advance Preview */}
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold text-slate-800 block">
+                    Total Rental Charge ({returnCalculatedRows.length}{" "}
+                    {returnCalculatedRows.length === 1 ? "item" : "items"})
+                  </span>
+                  {returnCustomer ? (
+                    <span className="text-[11px] text-[#176B3A] font-medium">
+                      Customer: {returnCustomer.name}
+                      {returnCustomerAdvance > 0
+                        ? ` • Avail. Advance: ₹${returnCustomerAdvance.toFixed(2)}`
+                        : ""}
+                    </span>
+                  ) : !hasIdentifiableReturnCustomer ? (
+                    <span className="text-[11px] text-amber-700">
+                      No phone linked —{" "}
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickCustomerModal(true)}
+                        className="underline font-semibold text-[#176B3A]"
+                      >
+                        + Register Customer
+                      </button>{" "}
+                      for Credit/Advance
+                    </span>
+                  ) : null}
+                </div>
+                <span className="text-lg font-extrabold text-[#176B3A] tabular-nums">
+                  {formatRentalCurrency(returnGrandTotal)}
                 </span>
               </div>
-              <span className="text-base font-bold text-[#176B3A]">
-                {formatRentalCurrency(returnGrandTotal)}
-              </span>
+
+              {returnAdvanceApplied > 0 && (
+                <div className="border-t border-emerald-200/80 pt-1.5 space-y-1 text-xs">
+                  <div className="flex items-center justify-between text-emerald-800 font-semibold">
+                    <span>Advance Applied</span>
+                    <span className="tabular-nums">
+                      -₹{returnAdvanceApplied.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between font-bold text-slate-900">
+                    <span>Payable After Advance</span>
+                    <span className="tabular-nums">
+                      ₹{returnPayableAfterAdvance.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Integrated Payment Section (matches Sales Billing) */}
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-800">
+                  <CreditCard className="w-4 h-4 text-[#176B3A]" />
+                  <span>Payment</span>
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                    returnPaymentStatusLabel === "Paid" ||
+                    returnPaymentStatusLabel === "Advance Settled"
+                      ? "bg-emerald-50 text-[#176B3A] border-emerald-200"
+                      : returnPaymentStatusLabel === "Partially Paid"
+                      ? "bg-amber-50 text-amber-800 border-amber-200"
+                      : "bg-rose-50 text-rose-700 border-rose-200"
+                  }`}
+                >
+                  {returnPaymentStatusLabel}
+                </span>
+              </div>
+
+              {returnPayableAfterAdvance <= 0 && returnAdvanceApplied > 0 ? (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 font-medium">
+                  Covered in full by Available Advance (₹
+                  {returnAdvanceApplied.toFixed(2)}).
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-4 gap-1 bg-slate-100 p-1 rounded-lg text-center text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReturnError(null);
+                        setReturnPaymentMode("CASH");
+                      }}
+                      className={`py-1.5 font-bold rounded-md transition-all ${
+                        returnPaymentMode === "CASH"
+                          ? "bg-[#176B3A] text-white shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Cash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReturnError(null);
+                        setReturnPaymentMode("UPI");
+                      }}
+                      className={`py-1.5 font-bold rounded-md transition-all ${
+                        returnPaymentMode === "UPI"
+                          ? "bg-[#176B3A] text-white shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      UPI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!hasIdentifiableReturnCustomer) {
+                          setReturnError(
+                            "Link or register a customer with phone before issuing Credit."
+                          );
+                          return;
+                        }
+                        setReturnError(null);
+                        setReturnPaymentMode("CREDIT");
+                      }}
+                      className={`py-1.5 font-bold rounded-md transition-all ${
+                        returnPaymentMode === "CREDIT"
+                          ? "bg-amber-600 text-white shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Credit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReturnError(null);
+                        setReturnPaymentMode("SPLIT");
+                      }}
+                      className={`py-1.5 font-bold rounded-md transition-all ${
+                        returnPaymentMode === "SPLIT"
+                          ? "bg-[#176B3A] text-white shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Split
+                    </button>
+                  </div>
+
+                  {returnPaymentMode === "UPI" && (
+                    <input
+                      type="text"
+                      value={returnUpiRef}
+                      onChange={(e) => setReturnUpiRef(e.target.value)}
+                      placeholder="UPI Reference / UTR (Optional)"
+                      className="w-full text-xs border border-slate-200 rounded-md px-2.5 py-1.5 placeholder:text-slate-400"
+                    />
+                  )}
+
+                  {returnPaymentMode === "SPLIT" && (
+                    <div className="space-y-2 text-xs">
+                      {(() => {
+                        const availableMethods = (
+                          [
+                            { key: "CASH", label: "Cash", icon: Banknote },
+                            { key: "UPI", label: "UPI", icon: Smartphone },
+                            { key: "CREDIT", label: "Credit", icon: BookOpenText },
+                          ] as const
+                        ).filter(
+                          (m) =>
+                            !returnSplitAllocations.some(
+                              (a) => a.method === m.key
+                            )
+                        );
+                        if (availableMethods.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-medium text-slate-500">
+                              Add Method:
+                            </span>
+                            {availableMethods.map((m) => {
+                              const Icon = m.icon;
+                              return (
+                                <button
+                                  key={m.key}
+                                  type="button"
+                                  onClick={() =>
+                                    handleAddReturnSplitMethod(m.key)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50/70 text-[#176B3A] font-semibold hover:bg-emerald-100 transition-colors"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <Icon className="w-3 h-3" />
+                                  <span>{m.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+
+                      {returnSplitAllocations.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-2 text-center text-[11px] text-slate-500">
+                          Tap Cash, UPI, or Credit above to split payment.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {returnSplitAllocations.map((alloc) => {
+                            const isCash = alloc.method === "CASH";
+                            const isUpi = alloc.method === "UPI";
+                            const label = isCash
+                              ? "Cash"
+                              : isUpi
+                              ? "UPI"
+                              : "Credit";
+                            return (
+                              <div
+                                key={alloc.method}
+                                className="rounded-lg border border-slate-200 bg-slate-50/60 p-2 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                                    {isCash ? (
+                                      <Banknote className="w-3.5 h-3.5 text-[#176B3A]" />
+                                    ) : isUpi ? (
+                                      <Smartphone className="w-3.5 h-3.5 text-indigo-600" />
+                                    ) : (
+                                      <BookOpenText className="w-3.5 h-3.5 text-amber-600" />
+                                    )}
+                                    <span>{label}</span>
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[11px] text-slate-400">
+                                      ₹
+                                    </span>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      placeholder="0"
+                                      aria-label={`${label} return split amount`}
+                                      value={alloc.amount}
+                                      onChange={(e) =>
+                                        handleUpdateReturnSplitAmount(
+                                          alloc.method,
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-24 text-right text-xs font-semibold border border-slate-200 rounded-md px-2 py-1 bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleRemoveReturnSplitMethod(
+                                          alloc.method
+                                        )
+                                      }
+                                      aria-label={`Remove ${label}`}
+                                      className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                                {isUpi && (
+                                  <input
+                                    type="text"
+                                    value={returnUpiRef}
+                                    onChange={(e) =>
+                                      setReturnUpiRef(e.target.value)
+                                    }
+                                    placeholder="UPI Reference / UTR (Optional)"
+                                    className="w-full text-xs border border-slate-200 rounded-md px-2 py-1 bg-white placeholder:text-slate-400"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div
+                        className={`p-2 rounded-lg text-xs font-semibold flex items-center justify-between ${
+                          isReturnPaymentBalanced
+                            ? "bg-emerald-50 text-[#176B3A] border border-emerald-200"
+                            : returnPaymentRemaining > 0
+                            ? "bg-amber-50 text-amber-800 border border-amber-200"
+                            : "bg-rose-50 text-rose-800 border border-rose-200"
+                        }`}
+                      >
+                        <span>
+                          Allocated: ₹{returnAllocatedSum.toFixed(2)}
+                        </span>
+                        <span>
+                          {isReturnPaymentBalanced
+                            ? "✓ Balanced (₹0.00 left)"
+                            : returnPaymentRemaining > 0
+                            ? `Remaining: ₹${returnPaymentRemaining.toFixed(2)}`
+                            : `Overpaid by ₹${Math.abs(
+                                returnPaymentRemaining
+                              ).toFixed(2)}`}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Payment Summary Strip */}
+              <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-100 text-center text-[11px]">
+                <div className="rounded-lg bg-slate-50 px-2 py-1.5">
+                  <span className="text-slate-500 block">Total Charge</span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    ₹{returnGrandTotal.toFixed(2)}
+                  </span>
+                </div>
+                <div className="rounded-lg bg-emerald-50/70 px-2 py-1.5">
+                  <span className="text-slate-500 block">Amount Paid</span>
+                  <span className="font-bold text-[#176B3A] tabular-nums">
+                    ₹{returnAmountPaidNow.toFixed(2)}
+                  </span>
+                </div>
+                <div className="rounded-lg bg-amber-50/70 px-2 py-1.5">
+                  <span className="text-slate-500 block">Remaining Credit</span>
+                  <span className="font-bold text-amber-800 tabular-nums">
+                    ₹{returnCreditAmount.toFixed(2)}
+                  </span>
+                </div>
+              </div>
             </div>
 
             <div className="space-y-1">
@@ -1194,26 +2052,27 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setReturningRental(null)}
                 disabled={returning}
+                className="w-full sm:w-auto"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
-                disabled={returning}
-                className="bg-[#176B3A] hover:bg-[#12552e] text-white"
+                disabled={returning || !isReturnPaymentBalanced}
+                className="w-full sm:w-auto bg-[#176B3A] hover:bg-[#12552e] text-white font-bold"
               >
                 {returning ? (
                   <Loader2 className="h-4 w-4 animate-spin mr-1.5" />
                 ) : (
                   <CheckCircle2 className="h-4 w-4 mr-1.5" />
                 )}
-                Confirm Return
+                Complete Return &amp; Payment
               </Button>
             </div>
           </form>
@@ -1225,7 +2084,20 @@ export function RentModeWorkspace({ onCreateBill }: RentModeWorkspaceProps) {
         shop={shop}
         onClose={() => setAgreementRental(null)}
       />
+
+      <QuickCustomerDialog
+        open={showQuickCustomerModal}
+        onClose={() => setShowQuickCustomerModal(false)}
+        onCustomerCreated={(cust) => {
+          if (returningRental) {
+            setReturnCustomer(cust);
+            setReturnError(null);
+          } else {
+            handleSelectExistingCustomer(cust);
+          }
+          toast.success(`Customer "${cust.name}" registered and selected.`);
+        }}
+      />
     </div>
   );
 }
-

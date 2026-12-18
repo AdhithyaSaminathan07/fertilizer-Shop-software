@@ -41,12 +41,12 @@ export async function POST(
   }
 
   try {
-    const rental = await returnEquipmentRental(id, parsed.data, {
+    const result = await returnEquipmentRental(id, parsed.data, {
       id: user.id,
       name: user.name,
       ip: request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1",
     });
-    return successResponse({ rental });
+    return successResponse({ rental: result.rental, sale: result.sale });
   } catch (err) {
     return errorResponse(
       err instanceof Error ? err.message : "Failed to return equipment",

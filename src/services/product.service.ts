@@ -4,6 +4,14 @@ import { connectDB } from "@/lib/db";
 import { Product } from "@/models/product";
 import { Category } from "@/models/category";
 import { Batch } from "@/models/batch";
+import { Sale } from "@/models/sale";
+import { Purchase } from "@/models/purchase";
+import { StockAdjustment } from "@/models/stock-adjustment";
+import { WarehouseStock } from "@/models/warehouse-stock";
+import { StockTransfer } from "@/models/stock-transfer";
+import { StockCountSession } from "@/models/stock-count-session";
+import { SalesReturn } from "@/models/sales-return";
+import { PurchaseReturn } from "@/models/purchase-return";
 import { logAuditEvent } from "@/lib/auth";
 import { calculateMargin } from "@/lib/units";
 import {
@@ -482,6 +490,79 @@ export async function archiveProduct(
   }
 
   return { success: true, message: "Product archived successfully." };
+}
+
+export async function deleteProductPermanently(
+  id: string,
+  actor?: { id: string; name: string; ip?: string }
+) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new Error("Invalid Product ID");
+  }
+  await connectDB();
+
+  const oid = new mongoose.Types.ObjectId(id);
+  const product = await Product.findById(oid);
+  if (!product) {
+    throw new Error("Product not found");
+  }
+
+  const [
+    salesCount,
+    purchasesCount,
+    batchesCount,
+    adjustmentsCount,
+    warehouseStockCount,
+    transfersCount,
+    stockCountsCount,
+    salesReturnsCount,
+    purchaseReturnsCount,
+  ] = await Promise.all([
+    Sale.countDocuments({ "items.productId": oid }),
+    Purchase.countDocuments({ "items.productId": oid }),
+    Batch.countDocuments({ productId: oid }),
+    StockAdjustment.countDocuments({ productId: oid }),
+    WarehouseStock.countDocuments({ productId: oid }),
+    StockTransfer.countDocuments({ "items.productId": oid }),
+    StockCountSession.countDocuments({ "items.productId": oid }),
+    SalesReturn.countDocuments({ "items.productId": oid }),
+    PurchaseReturn.countDocuments({ "items.productId": oid }),
+  ]);
+
+  const reasons: string[] = [];
+  if (salesCount > 0) reasons.push(`${salesCount} sales invoice(s)`);
+  if (purchasesCount > 0) reasons.push(`${purchasesCount} purchase bill(s)`);
+  if (batchesCount > 0) reasons.push(`${batchesCount} batch(es)`);
+  if (adjustmentsCount > 0) reasons.push(`${adjustmentsCount} stock adjustment(s)/movement(s)`);
+  if (warehouseStockCount > 0) reasons.push(`${warehouseStockCount} warehouse/retail stock record(s)`);
+  if (transfersCount > 0) reasons.push(`${transfersCount} stock transfer(s)`);
+  if (stockCountsCount > 0) reasons.push(`${stockCountsCount} stock count(s)`);
+  if (salesReturnsCount > 0) reasons.push(`${salesReturnsCount} sales return(s)`);
+  if (purchaseReturnsCount > 0) reasons.push(`${purchaseReturnsCount} purchase return(s)`);
+
+  if (reasons.length > 0) {
+    const err = new Error(
+      `Cannot permanently delete "${product.name}" because it has existing records: ${reasons.join(", ")}. Use Archive instead to preserve historical records.`
+    ) as Error & { statusCode?: number };
+    err.statusCode = 409;
+    throw err;
+  }
+
+  await Product.deleteOne({ _id: oid });
+
+  if (actor) {
+    await logAuditEvent({
+      action: "PRODUCT_DELETED" as any,
+      userId: actor.id,
+      userName: actor.name,
+      targetUserId: product._id.toString(),
+      targetUserName: product.name,
+      details: { sku: product.sku, permanent: true },
+      ipAddress: actor.ip,
+    });
+  }
+
+  return { success: true, message: "Product permanently deleted." };
 }
 
 export async function listBatchesForProduct(productId: string) {

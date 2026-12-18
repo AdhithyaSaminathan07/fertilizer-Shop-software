@@ -67,9 +67,15 @@ export function AppShell({ children }: AppShellProps) {
             onOpenQuickBillModal={() => setQuickBillOpen(true)}
           />
 
-          {/* Page Content Container - scrolls independently; extra bottom padding for mobile/tablet floating nav */}
-          <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-8 overscroll-contain min-w-0">
-            <div className="w-full min-w-0">{children}</div>
+          {/* Page Content Container - scrolls independently; bottom spacer guarantees floating nav clearance on mobile/tablet */}
+          <main className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 overscroll-contain">
+            <div className="w-full min-w-0">
+              {children}
+              <div
+                aria-hidden="true"
+                className="kasi-bottom-nav-clearance h-[calc(env(safe-area-inset-bottom,0px)+8rem)] lg:hidden"
+              />
+            </div>
           </main>
         </div>
 
