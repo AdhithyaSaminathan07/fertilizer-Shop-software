@@ -210,6 +210,7 @@ export async function recordSupplierPayment(
 
   const session = await mongoose.startSession();
   let createdPaymentDoc: any = null;
+  let totalAdvanceAbsorbed = 0;
 
   try {
     await session.withTransaction(async () => {
@@ -220,6 +221,71 @@ export async function recordSupplierPayment(
       }
       if (supplier.status === "ARCHIVED") {
         throw new Error("Cannot record payment for an archived supplier");
+      }
+
+      // 1b. Optionally apply existing unconsumed supplier advance FIFO to oldest outstanding invoices first
+      if (parsed.applyAvailableAdvance && round2(supplier.advanceBalance || 0) > 0) {
+        let availableAdvToApply = round2(supplier.advanceBalance || 0);
+        const openPurchases = await Purchase.find({
+          supplierId: supplier._id,
+          status: { $in: ["RECEIVED", "PARTIALLY_RECEIVED"] },
+          outstandingAmount: { $gt: 0 },
+        })
+          .sort({ purchaseDate: 1, createdAt: 1 })
+          .session(session);
+
+        for (const openPurchase of openPurchases) {
+          if (availableAdvToApply <= 0) break;
+          const liab = round2(
+            Math.min(availableAdvToApply, Number(openPurchase.outstandingAmount || 0))
+          );
+          if (liab <= 0) continue;
+
+          const { totalAbsorbed, adjustments } =
+            await absorbSupplierAdvanceWithProvenance({
+              supplierId: supplier._id,
+              purchaseId: openPurchase._id as mongoose.Types.ObjectId,
+              purchaseNumber: openPurchase.purchaseNumber,
+              supplierInvoiceNumber: openPurchase.supplierInvoiceNumber,
+              liabilityAmount: liab,
+              session,
+            });
+
+          if (totalAbsorbed > 0) {
+            openPurchase.amountPaid = round2(
+              (openPurchase.amountPaid || 0) + totalAbsorbed
+            );
+            openPurchase.outstandingAmount = Math.max(
+              0,
+              round2(openPurchase.recognizedInvoiceValue - openPurchase.amountPaid)
+            );
+            openPurchase.paymentStatus =
+              openPurchase.outstandingAmount === 0 &&
+              openPurchase.recognizedInvoiceValue > 0
+                ? "PAID"
+                : "PARTIALLY_PAID";
+            openPurchase.advanceAdjustments = openPurchase.advanceAdjustments || [];
+            openPurchase.advanceAdjustments.push(...adjustments);
+            openPurchase.updatedById = new mongoose.Types.ObjectId(actor.id);
+            await openPurchase.save({ session });
+
+            totalAdvanceAbsorbed = round2(totalAdvanceAbsorbed + totalAbsorbed);
+            availableAdvToApply = round2(availableAdvToApply - totalAbsorbed);
+          }
+        }
+
+        if (totalAdvanceAbsorbed > 0) {
+          await Supplier.findByIdAndUpdate(
+            supplier._id,
+            {
+              $inc: {
+                advanceBalance: -totalAdvanceAbsorbed,
+                outstandingBalance: -totalAdvanceAbsorbed,
+              },
+            },
+            { session }
+          );
+        }
       }
 
       // 2. Validate and apply invoice allocations
@@ -310,6 +376,12 @@ export async function recordSupplierPayment(
       totalAllocated = round2(totalAllocated);
       const paymentAmount = round2(parsed.amount);
 
+      if (paymentAmount <= 0 && totalAdvanceAbsorbed <= 0) {
+        throw new Error(
+          "Payment amount must be greater than zero or available advance must be applied."
+        );
+      }
+
       if (totalAllocated > paymentAmount) {
         throw new Error(
           `Total allocated amount (₹${totalAllocated}) exceeds payment amount (₹${paymentAmount})`
@@ -318,59 +390,92 @@ export async function recordSupplierPayment(
 
       const unallocatedAmount = round2(paymentAmount - totalAllocated);
 
-      // 3. Atomic Supplier Ledger Update
-      // - totalPaid increments by full payment disbursement
-      // - outstandingBalance decrements by allocated amount
-      // - advanceBalance increments by unallocated amount
-      await Supplier.findByIdAndUpdate(
-        supplier._id,
-        {
-          $inc: {
-            totalPaid: paymentAmount,
-            outstandingBalance: -totalAllocated,
-            advanceBalance: unallocatedAmount,
-          },
-        },
-        { session }
-      );
-
-      // 4. Sequential Payment Number Generation
-      const paymentNumber = await generatePaymentNumber(session);
-
-      // 5. Create SupplierPayment record
-      const [newPayment] = await SupplierPayment.create(
-        [
+      if (paymentAmount > 0) {
+        // 3. Atomic Supplier Ledger Update
+        await Supplier.findByIdAndUpdate(
+          supplier._id,
           {
-            paymentNumber,
-            supplierId: supplier._id,
-            supplierSnapshot: {
-              name: supplier.name,
-              phone: supplier.phone,
-              gstin: supplier.gstin,
+            $inc: {
+              totalPaid: paymentAmount,
+              outstandingBalance: -totalAllocated,
+              advanceBalance: unallocatedAmount,
             },
-            paymentDate: parsed.paymentDate ? new Date(parsed.paymentDate) : new Date(),
-            amount: paymentAmount,
-            paymentMethod: parsed.paymentMethod,
-            paymentReference: parsed.paymentReference?.trim() || undefined,
-            allocations: processedAllocations,
-            unallocatedAmount,
-            advanceRemaining: unallocatedAmount,
-            advanceConsumed: 0,
-            advanceAdjustments: [],
-            notes: parsed.notes?.trim() || undefined,
-            status: "RECORDED",
-            idempotencyKey: parsed.idempotencyKey?.trim() || undefined,
-            createdById: new mongoose.Types.ObjectId(actor.id),
-            createdByName: actor.name,
           },
-        ],
-        { session }
-      );
+          { session }
+        );
 
-      createdPaymentDoc = newPayment;
+        // 4. Sequential Payment Number Generation
+        const paymentNumber = await generatePaymentNumber(session);
+
+        // 5. Create SupplierPayment record
+        const [newPayment] = await SupplierPayment.create(
+          [
+            {
+              paymentNumber,
+              supplierId: supplier._id,
+              supplierSnapshot: {
+                name: supplier.name,
+                phone: supplier.phone,
+                gstin: supplier.gstin,
+              },
+              paymentDate: parsed.paymentDate ? new Date(parsed.paymentDate) : new Date(),
+              amount: paymentAmount,
+              paymentMethod: parsed.paymentMethod,
+              paymentReference: parsed.paymentReference?.trim() || undefined,
+              allocations: processedAllocations,
+              unallocatedAmount,
+              advanceRemaining: unallocatedAmount,
+              advanceConsumed: 0,
+              advanceAdjustments: [],
+              notes: parsed.notes?.trim() || undefined,
+              status: "RECORDED",
+              idempotencyKey: parsed.idempotencyKey?.trim() || undefined,
+              createdById: new mongoose.Types.ObjectId(actor.id),
+              createdByName: actor.name,
+            },
+          ],
+          { session }
+        );
+
+        createdPaymentDoc = newPayment;
+      }
     });
   } finally {
     await session.endSession();
+  }
+
+  if (!createdPaymentDoc && totalAdvanceAbsorbed > 0) {
+    await logAuditEvent({
+      action: "SUPPLIER_ADVANCE_APPLIED" as any,
+      userId: actor.id,
+      userName: actor.name,
+      ipAddress: actor.ip,
+      details: {
+        supplierId: input.supplierId,
+        advanceAbsorbed: totalAdvanceAbsorbed,
+      },
+    });
+    return {
+      id: `adv-${Date.now()}`,
+      _id: `adv-${Date.now()}`,
+      paymentNumber: "ADVANCE-SETTLEMENT",
+      supplierId: input.supplierId,
+      supplierSnapshot: { name: "", phone: "" },
+      paymentDate: new Date().toISOString(),
+      amount: 0,
+      paymentMethod: parsed.paymentMethod,
+      allocations: [],
+      unallocatedAmount: 0,
+      advanceRemaining: 0,
+      advanceConsumed: totalAdvanceAbsorbed,
+      advanceAdjustments: [],
+      status: "RECORDED",
+      createdById: actor.id,
+      createdByName: actor.name,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      advanceApplied: totalAdvanceAbsorbed,
+    } as any;
   }
 
   if (!createdPaymentDoc) {
@@ -391,10 +496,14 @@ export async function recordSupplierPayment(
       paymentMethod: input.paymentMethod,
       unallocatedAmount: createdPaymentDoc.unallocatedAmount,
       allocationsCount: createdPaymentDoc.allocations?.length || 0,
+      advanceAbsorbed: totalAdvanceAbsorbed,
     },
   });
 
-  return formatSupplierPayment(createdPaymentDoc);
+  return {
+    ...formatSupplierPayment(createdPaymentDoc),
+    advanceApplied: totalAdvanceAbsorbed,
+  } as any;
 }
 
 /**
@@ -594,12 +703,18 @@ export async function listSupplierPayments(params: SupplierPaymentFilterParams =
   if (startDate || endDate) {
     filter.paymentDate = {};
     if (startDate) {
-      filter.paymentDate.$gte = new Date(startDate);
+      filter.paymentDate.$gte = /^\d{4}-\d{2}-\d{2}$/.test(startDate.trim())
+        ? new Date(`${startDate.trim()}T00:00:00.000+05:30`)
+        : new Date(startDate);
     }
     if (endDate) {
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      filter.paymentDate.$lte = end;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(endDate.trim())) {
+        filter.paymentDate.$lte = new Date(`${endDate.trim()}T23:59:59.999+05:30`);
+      } else {
+        const end = new Date(endDate);
+        end.setHours(23, 59, 59, 999);
+        filter.paymentDate.$lte = end;
+      }
     }
   }
 

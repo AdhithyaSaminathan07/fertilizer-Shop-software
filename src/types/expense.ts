@@ -99,6 +99,7 @@ export interface IExpenseFilter {
   endDate?: string;
   createdById?: string;
   status?: ExpenseStatus;
+  sortBy?: "date_desc" | "date_asc" | "amount_desc" | "amount_asc";
   page?: number;
   limit?: number;
 }
@@ -110,6 +111,8 @@ export interface IExpenseSummary {
   monthCount: number;
   yearTotal: number;
   yearCount: number;
+  lifetimeTotal?: number;
+  lifetimeCount?: number;
   categoryBreakdown: Array<{
     categoryId: string;
     categoryName: string;

@@ -22,6 +22,7 @@ import {
   Store,
   Warehouse,
   Split,
+  ChevronDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -241,6 +242,18 @@ function NewPurchaseModalContent({
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [supplierSearch, setSupplierSearch] = useState("");
+  const [isSupplierDropdownOpen, setIsSupplierDropdownOpen] = useState(false);
+
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
 
   const [idempotencyKey] = useState(() =>
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -551,8 +564,11 @@ function NewPurchaseModalContent({
 
   const outstanding = Math.max(0, round2(totals.grandTotal - (amountPaid || 0)));
 
-  function reportValidationError(message: string, elementId?: string) {
+  function reportValidationError(message: string, elementId?: string, fieldKey?: string) {
     setErrorMessage(message);
+    if (fieldKey) {
+      setFieldErrors({ [fieldKey]: message });
+    }
     if (elementId && typeof document !== "undefined") {
       const el = document.getElementById(elementId);
       if (el) {
@@ -565,19 +581,29 @@ function NewPurchaseModalContent({
   async function handleSubmit(receiveNow: boolean) {
     if (submitting) return;
     setErrorMessage("");
+    setFieldErrors({});
 
     if (!selectedSupplierId) {
-      reportValidationError("Please select a registered supplier.", "supplier-select");
+      setIsSupplierDropdownOpen(true);
+      reportValidationError("Please select a registered supplier.", "supplier-select", "supplier");
       return;
     }
 
     if (!supplierInvoiceNumber.trim()) {
-      reportValidationError("Supplier invoice number is required.", "invoice-no-input");
+      reportValidationError(
+        "Supplier invoice number is required.",
+        "invoice-no-input",
+        "invoiceNumber"
+      );
       return;
     }
 
     if (!supplierInvoiceDate) {
-      reportValidationError("Supplier invoice date is required.", "invoice-date-input");
+      reportValidationError(
+        "Supplier invoice date is required.",
+        "invoice-date-input",
+        "invoiceDate"
+      );
       return;
     }
 
@@ -585,8 +611,9 @@ function NewPurchaseModalContent({
       const it = items[i];
       if (!it.isManualProduct && !it.productId) {
         reportValidationError(
-          `Line #${i + 1}: Please select an existing Inventory product or switch to 'Enter New Purchase Product'.`,
-          `prod-search-${it.id}`
+          `Select an existing Inventory product or switch to 'New Product'.`,
+          `prod-search-${it.id}`,
+          `item-${it.id}-product`
         );
         return;
       }
@@ -600,8 +627,9 @@ function NewPurchaseModalContent({
           it.primaryUnit.toUpperCase() !== matchedProd.primaryUnit.toUpperCase()
         ) {
           reportValidationError(
-            `Unit mismatch for '${it.productName}': selected product uses '${matchedProd.primaryUnit}', not '${it.primaryUnit}'.`,
-            `prod-unit-${it.id}`
+            `Unit must be '${matchedProd.primaryUnit}' for this product.`,
+            `prod-unit-${it.id}`,
+            `item-${it.id}-unit`
           );
           return;
         }
@@ -609,24 +637,27 @@ function NewPurchaseModalContent({
 
       if (!it.productName.trim() || it.productName.trim().length < 2) {
         reportValidationError(
-          `Product name for line #${i + 1} must be at least 2 characters.`,
-          `prod-name-${it.id}`
+          `Product name must be at least 2 characters.`,
+          `prod-name-${it.id}`,
+          `item-${it.id}-name`
         );
         return;
       }
 
       if (it.orderedQty <= 0) {
         reportValidationError(
-          `Quantity for product '${it.productName || `Line #${i + 1}`}' must be greater than 0.`,
-          `qty-${it.id}`
+          `Quantity must be greater than 0.`,
+          `qty-${it.id}`,
+          `item-${it.id}-qty`
         );
         return;
       }
 
       if (it.unitPurchasePrice < 0) {
         reportValidationError(
-          `Cost price for product '${it.productName || `Line #${i + 1}`}' cannot be negative.`,
-          `price-${it.id}`
+          `Cost price cannot be negative.`,
+          `price-${it.id}`,
+          `item-${it.id}-price`
         );
         return;
       }
@@ -639,23 +670,26 @@ function NewPurchaseModalContent({
           const b = it.batches[bIdx];
           if (!b.batchNumber.trim()) {
             reportValidationError(
-              `Batch number is required for product '${it.productName || `Line #${i + 1}`}', batch #${bIdx + 1} when confirming immediate stock inward.`,
-              `batch-no-${it.id}-${bIdx}`
+              `Batch number is required for immediate stock inward.`,
+              `batch-no-${it.id}-${bIdx}`,
+              `item-${it.id}-batch-${bIdx}`
             );
             return;
           }
           if (b.quantity <= 0) {
             reportValidationError(
-              `Batch quantity must be greater than 0 on product '${it.productName || `Line #${i + 1}`}', batch #${bIdx + 1}.`,
-              `batch-qty-${it.id}-${bIdx}`
+              `Batch quantity must be greater than 0.`,
+              `batch-qty-${it.id}-${bIdx}`,
+              `item-${it.id}-batchqty-${bIdx}`
             );
             return;
           }
           if (b.manufacturingDate && b.expiryDate) {
             if (new Date(b.manufacturingDate) > new Date(b.expiryDate)) {
               reportValidationError(
-                `Expiry date must be on or after manufacturing date on product '${it.productName || `Line #${i + 1}`}', batch '${b.batchNumber}'.`,
-                `batch-no-${it.id}-${bIdx}`
+                `Expiry date must be on or after manufacturing date.`,
+                `batch-no-${it.id}-${bIdx}`,
+                `item-${it.id}-batch-${bIdx}`
               );
               return;
             }
@@ -665,8 +699,9 @@ function NewPurchaseModalContent({
 
         if (round2(batchTotal) !== round2(it.orderedQty)) {
           reportValidationError(
-            `Sum of batch quantities (${batchTotal}) must exactly equal total quantity (${it.orderedQty}) for product '${it.productName || `Line #${i + 1}`}'.`,
-            `qty-${it.id}`
+            `Batch quantities (${batchTotal}) must equal ordered quantity (${it.orderedQty}).`,
+            `qty-${it.id}`,
+            `item-${it.id}-qty`
           );
           return;
         }
@@ -677,16 +712,18 @@ function NewPurchaseModalContent({
           if (b.batchNumber.trim()) {
             if (b.quantity <= 0) {
               reportValidationError(
-                `Batch quantity must be greater than 0 for batch '${b.batchNumber}' on product '${it.productName || `Line #${i + 1}`}'.`,
-                `batch-qty-${it.id}-${bIdx}`
+                `Batch quantity must be greater than 0.`,
+                `batch-qty-${it.id}-${bIdx}`,
+                `item-${it.id}-batchqty-${bIdx}`
               );
               return;
             }
             if (b.manufacturingDate && b.expiryDate) {
               if (new Date(b.manufacturingDate) > new Date(b.expiryDate)) {
                 reportValidationError(
-                  `Expiry date must be on or after manufacturing date on product '${it.productName || `Line #${i + 1}`}', batch '${b.batchNumber}'.`,
-                  `batch-no-${it.id}-${bIdx}`
+                  `Expiry date must be on or after manufacturing date.`,
+                  `batch-no-${it.id}-${bIdx}`,
+                  `item-${it.id}-batch-${bIdx}`
                 );
                 return;
               }
@@ -696,8 +733,9 @@ function NewPurchaseModalContent({
         }
         if (round2(batchTotal) !== round2(it.orderedQty)) {
           reportValidationError(
-            `Sum of batch quantities (${batchTotal}) must equal total quantity (${it.orderedQty}) for product '${it.productName || `Line #${i + 1}`}'.`,
-            `qty-${it.id}`
+            `Batch quantities (${batchTotal}) must equal ordered quantity (${it.orderedQty}).`,
+            `qty-${it.id}`,
+            `item-${it.id}-qty`
           );
           return;
         }
@@ -706,8 +744,9 @@ function NewPurchaseModalContent({
       const isPurchaseOnlyLine = (it.isManualProduct || !it.productId) && !it.saveToCatalogue;
       if (receiveNow && isPurchaseOnlyLine) {
         reportValidationError(
-          `Purchase-only item '${it.productName || `Line #${i + 1}`}' cannot be received into Warehouse or Retail stock. Check 'Save to Catalogue' or save as Pending Receipt.`,
-          `prod-${it.id}`
+          `Purchase-only item '${it.productName || `Line #${i + 1}`}' cannot be received into stock. Check 'Save to Catalogue' or save as Pending Receipt.`,
+          `prod-${it.id}`,
+          `item-${it.id}-product`
         );
         return;
       }
@@ -718,8 +757,9 @@ function NewPurchaseModalContent({
           const splits = it.destinationSplits || [];
           if (splits.length === 0) {
             reportValidationError(
-              `Please add at least one destination split for '${it.productName || `Line #${i + 1}`}'.`,
-              `qty-${it.id}`
+              `Add at least one destination split.`,
+              `qty-${it.id}`,
+              `item-${it.id}-dest`
             );
             return;
           }
@@ -727,15 +767,17 @@ function NewPurchaseModalContent({
           for (const s of splits) {
             if (!s.destinationLocationId) {
               reportValidationError(
-                `Please select a valid destination for all splits on '${it.productName || `Line #${i + 1}`}'.`,
-                `qty-${it.id}`
+                `Select a valid destination for all splits.`,
+                `qty-${it.id}`,
+                `item-${it.id}-dest`
               );
               return;
             }
             if (!s.quantity || s.quantity <= 0) {
               reportValidationError(
-                `Split destination quantity must be greater than 0 on '${it.productName || `Line #${i + 1}`}'.`,
-                `qty-${it.id}`
+                `Split destination quantity must be greater than 0.`,
+                `qty-${it.id}`,
+                `item-${it.id}-dest`
               );
               return;
             }
@@ -743,8 +785,9 @@ function NewPurchaseModalContent({
           }
           if (Math.abs(splitSum - round2(it.orderedQty)) > 0.001) {
             reportValidationError(
-              `Split destination quantities (${splitSum}) must equal line quantity (${it.orderedQty}) for '${it.productName || `Line #${i + 1}`}'.`,
-              `qty-${it.id}`
+              `Split quantities (${splitSum}) must equal line quantity (${it.orderedQty}).`,
+              `qty-${it.id}`,
+              `item-${it.id}-dest`
             );
             return;
           }
@@ -752,8 +795,9 @@ function NewPurchaseModalContent({
           const effectiveLocId = it.destinationLocationId || destinationLocationId;
           if (!effectiveLocId) {
             reportValidationError(
-              `Please select a Stock Destination (Retail Inventory or Warehouse) for '${it.productName || `Line #${i + 1}`}'.`,
-              `qty-${it.id}`
+              `Select a Stock Destination (Retail Inventory or Warehouse).`,
+              `qty-${it.id}`,
+              `item-${it.id}-dest`
             );
             return;
           }
@@ -766,7 +810,9 @@ function NewPurchaseModalContent({
       if (isEditMode && editPurchase) {
         if (isAmendMode && amendReason.trim().length < 5) {
           reportValidationError(
-            "Please enter a reason for change (at least 5 characters) before saving."
+            "Please enter a reason for change (at least 5 characters) before saving.",
+            "amend-reason-input",
+            "amendReason"
           );
           setSubmitting(false);
           return;
@@ -950,135 +996,214 @@ function NewPurchaseModalContent({
     }
   }
 
+  const filteredSuppliers = suppliers.filter((s) => {
+    const q = supplierSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      (s.phone || "").toLowerCase().includes(q) ||
+      (s.gstin || "").toLowerCase().includes(q) ||
+      (s.contactPerson || "").toLowerCase().includes(q)
+    );
+  });
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center sm:p-4 md:p-6">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 md:p-6">
       {/* Subtle Overlay */}
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.15 }}
-        className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs"
+        className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
         onClick={() => {
           if (!submitting) onClose();
         }}
         aria-hidden="true"
       />
 
-      {/* Responsive Modal Container: Fullscreen on Mobile, Centered 960px/90vh on Tablet & Desktop */}
+      {/* Responsive Modal Container: Full-height sheet on mobile, centered dialog on tablet/desktop */}
       <motion.div
-        initial={{ opacity: 0, scale: 0.98, y: 8 }}
+        initial={{ opacity: 0, scale: 0.98, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.98, y: 8 }}
+        exit={{ opacity: 0, scale: 0.98, y: 12 }}
         transition={{ duration: 0.18, ease: "easeOut" }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-purchase-modal-title"
-        className="relative z-10 flex flex-col w-full h-full max-h-[100dvh] sm:h-auto sm:max-h-[90vh] sm:w-[95vw] lg:max-w-[960px] bg-white sm:rounded-2xl shadow-2xl border-0 sm:border sm:border-slate-200 overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:pt-0 sm:pb-0"
+        className="relative z-10 flex flex-col w-full h-[100dvh] sm:h-auto sm:max-h-[90vh] sm:w-[95vw] lg:max-w-[960px] bg-white sm:rounded-2xl shadow-2xl border-0 sm:border sm:border-slate-200 overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:pt-0 sm:pb-0"
       >
-        {/* Fixed Modal Header */}
-        <div className="shrink-0 flex items-center justify-between px-4 sm:px-5 py-2.5 border-b border-slate-200 bg-white">
-          <h2
-            id="new-purchase-modal-title"
-            className="text-sm sm:text-base font-bold text-slate-900 tracking-tight"
-          >
-            {isEditMode
-              ? `Edit Purchase — ${editPurchase?.purchaseNumber}`
-              : "New Purchase Entry"}
-          </h2>
+        {/* Compact Sticky Header */}
+        <div className="shrink-0 flex items-center justify-between gap-2 px-3.5 sm:px-5 py-2.5 border-b border-slate-200 bg-white">
+          <div className="min-w-0 flex items-center gap-2">
+            <h2
+              id="new-purchase-modal-title"
+              className="truncate text-sm sm:text-base font-bold text-slate-900 tracking-tight"
+            >
+              {isEditMode
+                ? `Edit ${editPurchase?.purchaseNumber}`
+                : "New Purchase Entry"}
+            </h2>
+            <span className="sm:hidden inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold font-mono text-[#176B3A] shrink-0">
+              ₹{totals.grandTotal.toFixed(0)}
+            </span>
+          </div>
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors disabled:opacity-50"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors disabled:opacity-50 shrink-0"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Scrollable Form Content */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3.5 sm:px-5 py-3 space-y-3 bg-[#F7F9F6]/70 overscroll-contain">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-2.5 sm:py-3 space-y-2.5 sm:space-y-3 bg-[#F7F9F6] overscroll-contain">
           {isEditMode && editPurchase && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-semibold text-emerald-900">
                   {isAmendMode
                     ? "Edit Purchase Details"
                     : `Editing ${editPurchase.status.replace(/_/g, " ")} Purchase`}
                 </span>
-                <span className="text-emerald-800 font-mono">
-                  Received: {editPurchase.receivedQty || 0} units · Paid: ₹
-                  {(editPurchase.amountPaid || 0).toFixed(2)} · GRNs:{" "}
-                  {editPurchase.receipts?.length || 0}
+                <span className="text-emerald-800 font-mono text-[11px]">
+                  Rec: {editPurchase.receivedQty || 0} · Paid: ₹{(editPurchase.amountPaid || 0).toFixed(2)} · GRNs: {editPurchase.receipts?.length || 0}
                 </span>
               </div>
               {isAmendMode && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-emerald-900 mb-1">
+                  <label htmlFor="amend-reason-input" className="block text-[11px] font-semibold text-emerald-900 mb-1">
                     Reason for Change * (min 5 characters)
                   </label>
                   <Input
+                    id="amend-reason-input"
                     value={amendReason}
-                    onChange={(e) => setAmendReason(e.target.value)}
-                    placeholder="Briefly explain what is being changed (e.g. updated quantity or invoice number)..."
-                    className="bg-white text-xs h-8"
+                    onChange={(e) => {
+                      setAmendReason(e.target.value);
+                      clearFieldError("amendReason");
+                    }}
+                    placeholder="Explain what is changing..."
+                    className={`bg-white text-xs h-9 ${fieldErrors.amendReason ? "border-rose-500 ring-1 ring-rose-500" : ""}`}
                   />
+                  {fieldErrors.amendReason && (
+                    <p className="mt-1 text-[11px] font-medium text-rose-600">{fieldErrors.amendReason}</p>
+                  )}
                 </div>
               )}
             </div>
           )}
-          {errorMessage && (
-            <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-lg flex items-start gap-2.5 text-rose-800 text-xs sm:text-sm">
+
+          {errorMessage && Object.keys(fieldErrors).length === 0 && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-rose-800 text-xs">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <div className="flex-1 min-w-0">
-                <p className="font-semibold">Unable to record purchase bill</p>
+                <p className="font-semibold">Unable to save purchase</p>
                 <p className="mt-0.5 text-rose-700 break-words">{errorMessage}</p>
               </div>
             </div>
           )}
 
-          {/* Section 1: Purchase Details */}
-          <Card className="border border-slate-200/80 shadow-xs p-3.5 space-y-2.5">
+          {/* Section A: Purchase Details */}
+          <div className="rounded-xl border border-slate-200/90 bg-white p-3 sm:p-4 space-y-2.5 shadow-2xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs sm:text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+              <span className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <Building2 className="w-4 h-4 text-[#176B3A]" />
                 Purchase Details
               </span>
               <Link
                 href="/suppliers"
-                className="text-xs text-[#176B3A] hover:underline font-medium shrink-0"
+                className="text-[11px] sm:text-xs text-[#176B3A] hover:underline font-semibold shrink-0"
               >
-                + Manage Suppliers
+                + Suppliers
               </Link>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-              <div className="lg:col-span-5">
+              {/* Searchable Supplier Dropdown */}
+              <div className="lg:col-span-5 relative">
                 <label
                   htmlFor="supplier-select"
                   className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                 >
                   Supplier *
                 </label>
-                <select
+                <button
                   id="supplier-select"
-                  value={selectedSupplierId}
-                  onChange={(e) => setSelectedSupplierId(e.target.value)}
+                  type="button"
                   disabled={dataLoading}
-                  aria-label="Select Supplier"
-                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A] focus:border-transparent"
+                  onClick={() => setIsSupplierDropdownOpen((v) => !v)}
+                  className={`w-full h-9 px-2.5 rounded-lg border bg-white text-left text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors ${
+                    fieldErrors.supplier
+                      ? "border-rose-500 ring-1 ring-rose-500 text-rose-900"
+                      : "border-slate-200 text-slate-800 hover:border-slate-300"
+                  }`}
                 >
-                  <option value="">-- Choose Supplier --</option>
-                  {suppliers.map((s) => {
-                    const sId = s.id || s._id;
-                    return (
-                      <option key={sId} value={sId}>
-                        {s.name} {s.gstin ? `(GST: ${s.gstin})` : ""} - {s.phone}
-                      </option>
-                    );
-                  })}
-                </select>
+                  <span className="truncate">
+                    {selectedSupplier
+                      ? `${selectedSupplier.name} (${selectedSupplier.phone})`
+                      : dataLoading
+                      ? "Loading suppliers..."
+                      : "Search or select supplier..."}
+                  </span>
+                  <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+                {fieldErrors.supplier && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-600">{fieldErrors.supplier}</p>
+                )}
+
+                {isSupplierDropdownOpen && (
+                  <div className="mt-1 rounded-xl border border-emerald-200 bg-white shadow-lg p-2 space-y-1.5 z-20 relative">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <Input
+                        autoFocus
+                        value={supplierSearch}
+                        onChange={(e) => setSupplierSearch(e.target.value)}
+                        placeholder="Search name, phone, or GSTIN..."
+                        className="pl-8 h-8 text-xs bg-slate-50 border-slate-200"
+                      />
+                    </div>
+                    <div className="max-h-44 overflow-y-auto divide-y divide-slate-100">
+                      {filteredSuppliers.length === 0 ? (
+                        <p className="p-2.5 text-center text-xs text-slate-500">No matching suppliers</p>
+                      ) : (
+                        filteredSuppliers.map((s) => {
+                          const sId = s.id || s._id || "";
+                          const active = sId === selectedSupplierId;
+                          return (
+                            <button
+                              key={sId}
+                              type="button"
+                              onClick={() => {
+                                setSelectedSupplierId(sId);
+                                setIsSupplierDropdownOpen(false);
+                                setSupplierSearch("");
+                                clearFieldError("supplier");
+                              }}
+                              className={`w-full text-left px-2.5 py-2 text-xs flex items-center justify-between gap-2 rounded-md transition-colors ${
+                                active
+                                  ? "bg-emerald-50 text-[#176B3A] font-semibold"
+                                  : "hover:bg-slate-50 text-slate-800"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold">{s.name}</p>
+                                <p className="truncate text-[11px] text-slate-500">
+                                  {s.phone}
+                                  {s.gstin ? ` · ${s.gstin}` : ""}
+                                </p>
+                              </div>
+                              {active && <Check className="w-3.5 h-3.5 text-[#176B3A] shrink-0" />}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="lg:col-span-3">
@@ -1086,18 +1211,26 @@ function NewPurchaseModalContent({
                   htmlFor="invoice-no-input"
                   className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                 >
-                  Invoice # *
+                  Supplier Invoice # <span className="text-rose-600">*</span>
                 </label>
                 <Input
                   id="invoice-no-input"
-                  placeholder="e.g. INV-2026-881"
+                  placeholder="e.g. INV-881"
                   value={supplierInvoiceNumber}
-                  onChange={(e) => setSupplierInvoiceNumber(e.target.value)}
-                  className="h-9 bg-white font-mono text-xs sm:text-sm"
+                  onChange={(e) => {
+                    setSupplierInvoiceNumber(e.target.value);
+                    clearFieldError("invoiceNumber");
+                  }}
+                  className={`h-9 bg-white font-mono text-xs sm:text-sm ${
+                    fieldErrors.invoiceNumber ? "border-rose-500 ring-1 ring-rose-500" : ""
+                  }`}
                 />
+                {fieldErrors.invoiceNumber && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-600">{fieldErrors.invoiceNumber}</p>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5 lg:col-span-4">
+              <div className="grid grid-cols-2 gap-2 lg:col-span-4">
                 <div>
                   <label
                     htmlFor="invoice-date-input"
@@ -1109,9 +1242,17 @@ function NewPurchaseModalContent({
                     id="invoice-date-input"
                     type="date"
                     value={supplierInvoiceDate}
-                    onChange={(e) => setSupplierInvoiceDate(e.target.value)}
-                    className="h-9 bg-white text-xs sm:text-sm"
+                    onChange={(e) => {
+                      setSupplierInvoiceDate(e.target.value);
+                      clearFieldError("invoiceDate");
+                    }}
+                    className={`h-9 bg-white text-xs sm:text-sm ${
+                      fieldErrors.invoiceDate ? "border-rose-500 ring-1 ring-rose-500" : ""
+                    }`}
                   />
+                  {fieldErrors.invoiceDate && (
+                    <p className="mt-1 text-[11px] font-medium text-rose-600">{fieldErrors.invoiceDate}</p>
+                  )}
                 </div>
 
                 <div>
@@ -1133,18 +1274,20 @@ function NewPurchaseModalContent({
             </div>
 
             {selectedSupplier && (
-              <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200/80 rounded-lg text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200/80 rounded-lg text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                 <span className="font-semibold text-slate-900">{selectedSupplier.name}</span>
-                <span>Phone: {selectedSupplier.phone}</span>
-                <span>GSTIN: {selectedSupplier.gstin || "Unregistered"}</span>
-                {selectedSupplier.contactPerson && (
-                  <span>Contact: {selectedSupplier.contactPerson}</span>
+                <span>{selectedSupplier.phone}</span>
+                <span>{selectedSupplier.gstin || "Unregistered"}</span>
+                {(selectedSupplier.advanceBalance || 0) > 0 && (
+                  <span className="font-semibold text-emerald-700">
+                    Adv: ₹{Number(selectedSupplier.advanceBalance).toFixed(2)}
+                  </span>
                 )}
               </div>
             )}
-          </Card>
+          </div>
 
-          {/* Stock Destination Section */}
+          {/* Section C: Stock Destination */}
           {stockLocations.length > 0 && (() => {
             const retailLoc = stockLocations.find((l) => l.type === "RETAIL");
             const warehouseLocs = stockLocations.filter((l) => l.type === "WAREHOUSE");
@@ -1152,26 +1295,26 @@ function NewPurchaseModalContent({
             const isRetailSelected = selectedLoc?.type === "RETAIL";
 
             return (
-              <Card className="border border-emerald-200/90 bg-emerald-50/40 shadow-xs p-3 space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <div className="text-xs sm:text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+              <div className="rounded-xl border border-emerald-200/90 bg-white p-3 sm:px-4 space-y-2 shadow-2xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
                     <MapPin className="w-4 h-4 text-[#176B3A]" />
                     Stock Destination
-                  </div>
+                  </span>
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 gap-1">
+                    <div className="grid grid-cols-2 sm:inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-1">
                       <button
                         type="button"
                         disabled={!retailLoc}
                         onClick={() => retailLoc && setDestinationLocationId(retailLoc.id)}
-                        className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
                           isRetailSelected
-                            ? "bg-[#176B3A] text-white"
-                            : "text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                            ? "bg-[#176B3A] text-white shadow-2xs"
+                            : "text-slate-600 hover:bg-white disabled:opacity-40"
                         }`}
                       >
                         <Store className="w-3.5 h-3.5" />
-                        Inventory
+                        Retail Inventory
                       </button>
                       <button
                         type="button"
@@ -1180,14 +1323,14 @@ function NewPurchaseModalContent({
                           if (!isRetailSelected && selectedLoc?.type === "WAREHOUSE") return;
                           if (warehouseLocs[0]) setDestinationLocationId(warehouseLocs[0].id);
                         }}
-                        className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
                           !isRetailSelected && selectedLoc?.type === "WAREHOUSE"
-                            ? "bg-[#176B3A] text-white"
-                            : "text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                            ? "bg-[#176B3A] text-white shadow-2xs"
+                            : "text-slate-600 hover:bg-white disabled:opacity-40"
                         }`}
                       >
                         <Warehouse className="w-3.5 h-3.5" />
-                        Warehouse (Godown)
+                        Warehouse
                       </button>
                     </div>
                     {!isRetailSelected && warehouseLocs.length > 0 && (
@@ -1195,7 +1338,7 @@ function NewPurchaseModalContent({
                         value={destinationLocationId}
                         onChange={(e) => setDestinationLocationId(e.target.value)}
                         aria-label="Select destination warehouse"
-                        className="h-8 px-2.5 rounded-lg border border-emerald-300 bg-white text-xs font-medium text-slate-800 sm:min-w-[200px]"
+                        className="h-9 px-2.5 rounded-lg border border-emerald-300 bg-white text-xs font-medium text-slate-800 sm:min-w-[200px]"
                       >
                         {warehouseLocs.map((loc) => (
                           <option key={loc.id} value={loc.id}>
@@ -1207,37 +1350,37 @@ function NewPurchaseModalContent({
                   </div>
                 </div>
                 {retailProvisioningError && !retailLoc && (
-                  <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
                     <span>{retailProvisioningError}</span>
                     <Link href="/settings" className="font-semibold text-[#176B3A] underline">
                       Open Settings &rarr;
                     </Link>
                   </div>
                 )}
-              </Card>
+              </div>
             );
           })()}
 
-          {/* Section 2: Purchased Products & Batches */}
-          <Card className="border border-slate-200/80 shadow-xs p-3.5">
-            <CardHeader className="p-0 pb-2.5 border-b border-slate-100 flex flex-row items-center justify-between gap-2">
-              <CardTitle className="text-xs sm:text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+          {/* Section B: Products & Batches */}
+          <div className="rounded-xl border border-slate-200/90 bg-white p-3 sm:p-4 space-y-2.5 shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <Layers className="w-4 h-4 text-[#176B3A]" />
-                Products &amp; Batches
-              </CardTitle>
+                Products &amp; Batches ({items.length})
+              </span>
               <Button
                 type="button"
-                variant="outline"
+                variant="primary"
                 size="sm"
                 onClick={handleAddItem}
                 leftIcon={<Plus className="w-3.5 h-3.5" />}
-                className="h-8 text-xs"
+                className="h-8 text-xs px-2.5"
               >
                 Add Product
               </Button>
-            </CardHeader>
+            </div>
 
-            <CardContent className="p-0 pt-3 space-y-3">
+            <div className="space-y-2.5">
               {items.map((item, index) => {
                 const calc = itemCalculations[index];
                 const batchSum = item.batches.reduce((sum, b) => sum + (Number(b.quantity) || 0), 0);
@@ -1269,66 +1412,49 @@ function NewPurchaseModalContent({
                 return (
                   <div
                     key={item.id}
-                    className="p-3.5 sm:p-4 rounded-xl border border-slate-200/90 bg-slate-50/50 space-y-3.5 relative"
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2.5"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="w-6 h-6 rounded-full bg-emerald-100 text-[#176B3A] text-xs font-bold flex items-center justify-center">
+                    {/* Compact Card Header */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-5 h-5 rounded-full bg-emerald-100 text-[#176B3A] text-[11px] font-bold flex items-center justify-center shrink-0">
                           {index + 1}
                         </span>
-                        <span className="text-xs font-semibold text-slate-800">
-                          Product #{index + 1}
+                        <span className="text-xs font-bold text-slate-900 truncate">
+                          {item.productName || `Product #${index + 1}`}
                         </span>
-                        {!item.isManualProduct && item.productId ? (
-                          <Badge variant="agri" size="sm">
-                            Existing Inventory: {item.sku || "Linked"}
-                          </Badge>
-                        ) : !item.isManualProduct ? (
-                          <Badge variant="warning" size="sm">
-                            Select Inventory Product
-                          </Badge>
-                        ) : item.saveToCatalogue ? (
-                          <Badge variant="agri" size="sm">
-                            New Product (Save to Catalogue)
-                          </Badge>
-                        ) : (
-                          <Badge variant="neutral" size="sm">
-                            New Purchase-Only Product
-                          </Badge>
-                        )}
                       </div>
 
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {(item.receivedQty || 0) === 0 && (
-                          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-semibold">
+                          <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-semibold">
                             <button
                               type="button"
                               onClick={() => handleSetItemMode(item.id, "EXISTING")}
-                              className={`px-2.5 py-1 rounded-md transition-colors ${
+                              className={`px-2 py-0.5 rounded transition-colors ${
                                 !item.isManualProduct
                                   ? "bg-[#176B3A] text-white"
                                   : "text-slate-600 hover:text-slate-900"
                               }`}
                             >
-                              Select Existing Inventory Product
+                              Existing
                             </button>
                             <button
                               type="button"
                               onClick={() => handleSetItemMode(item.id, "NEW")}
-                              className={`px-2.5 py-1 rounded-md transition-colors ${
+                              className={`px-2 py-0.5 rounded transition-colors ${
                                 item.isManualProduct
                                   ? "bg-slate-800 text-white"
                                   : "text-slate-600 hover:text-slate-900"
                               }`}
                             >
-                              Enter New Purchase Product
+                              New
                             </button>
                           </div>
                         )}
-
                         {(item.receivedQty || 0) > 0 && (
                           <Badge variant="success" size="sm">
-                            Received: {item.receivedQty} {item.primaryUnit}
+                            Rec: {item.receivedQty}
                           </Badge>
                         )}
                         {items.length > 1 && (item.receivedQty || 0) === 0 && (
@@ -1336,7 +1462,7 @@ function NewPurchaseModalContent({
                             type="button"
                             onClick={() => handleRemoveItem(item.id)}
                             className="text-slate-400 hover:text-rose-600 transition-colors p-1"
-                            title="Remove Item"
+                            title="Remove Product"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1344,47 +1470,47 @@ function NewPurchaseModalContent({
                       </div>
                     </div>
 
+                    {/* Existing Product Search */}
                     {!item.isManualProduct && (!item.productId || item.showCatalogueSelector) && (
-                      <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg space-y-2.5">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-emerald-950 flex items-center gap-1.5">
-                            <Search className="w-3.5 h-3.5 text-[#176B3A]" />
-                            Search Existing Inventory Product (Name, Brand, or SKU)
-                          </span>
-                          <div className="flex items-center gap-2">
-                            <span className="text-[11px] text-emerald-700">
-                              {searchingProducts
-                                ? "Searching..."
-                                : `${matchingProducts.length} match${matchingProducts.length === 1 ? "" : "es"}`}
-                            </span>
-                            {item.productId && (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleCatalogueSelector(item.id)}
-                                className="text-[11px] text-slate-600 hover:text-slate-900 underline font-medium"
-                              >
-                                Close
-                              </button>
-                            )}
+                      <div className={`p-2.5 bg-emerald-50/70 border rounded-lg space-y-2 ${
+                        fieldErrors[`item-${item.id}-product`] ? "border-rose-400" : "border-emerald-200"
+                      }`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="relative flex-1">
+                            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <Input
+                              id={`prod-search-${item.id}`}
+                              value={productSearchByItem[item.id] || ""}
+                              onChange={(e) => {
+                                handleProductSearchChange(item.id, e.target.value);
+                                clearFieldError(`item-${item.id}-product`);
+                              }}
+                              placeholder="Search product name, brand, or SKU..."
+                              className="pl-8 h-8 bg-white border-emerald-300 text-xs"
+                            />
                           </div>
+                          {item.productId && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCatalogueSelector(item.id)}
+                              className="text-[11px] text-slate-600 hover:text-slate-900 underline font-medium shrink-0"
+                            >
+                              Done
+                            </button>
+                          )}
                         </div>
+                        {fieldErrors[`item-${item.id}-product`] && (
+                          <p className="text-[11px] font-medium text-rose-600">
+                            {fieldErrors[`item-${item.id}-product`]}
+                          </p>
+                        )}
 
-                        <div className="relative">
-                          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                          <Input
-                            id={`prod-search-${item.id}`}
-                            value={productSearchByItem[item.id] || ""}
-                            onChange={(e) => handleProductSearchChange(item.id, e.target.value)}
-                            placeholder="Type product name, brand, or SKU..."
-                            className="pl-8 h-9 bg-white border-emerald-300 text-xs sm:text-sm"
-                          />
-                        </div>
-
-                        <div className="max-h-52 overflow-y-auto rounded-lg border border-emerald-200 bg-white divide-y divide-slate-100">
-                          {matchingProducts.length === 0 ? (
-                            <div className="p-3 text-xs text-slate-500 text-center">
-                              No active inventory product matches &ldquo;{productSearchByItem[item.id]}&rdquo;.
-                              You can switch to <strong>Enter New Purchase Product</strong> above.
+                        <div className="max-h-40 overflow-y-auto rounded-lg border border-emerald-200 bg-white divide-y divide-slate-100">
+                          {searchingProducts ? (
+                            <div className="p-2.5 text-xs text-slate-500 text-center">Searching...</div>
+                          ) : matchingProducts.length === 0 ? (
+                            <div className="p-2.5 text-xs text-slate-500 text-center">
+                              No match. Switch to <strong>New</strong> above to enter manually.
                             </div>
                           ) : (
                             matchingProducts.slice(0, 50).map((p) => {
@@ -1393,8 +1519,11 @@ function NewPurchaseModalContent({
                                 <button
                                   key={p._id}
                                   type="button"
-                                  onClick={() => handleProductSelect(item.id, p._id)}
-                                  className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                                  onClick={() => {
+                                    handleProductSelect(item.id, p._id);
+                                    clearFieldError(`item-${item.id}-product`);
+                                  }}
+                                  className={`w-full text-left px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors ${
                                     isSelected
                                       ? "bg-emerald-50 text-[#176B3A] font-semibold"
                                       : "hover:bg-slate-50 text-slate-800"
@@ -1404,28 +1533,17 @@ function NewPurchaseModalContent({
                                     <div className="font-semibold truncate">{p.name}</div>
                                     <div className="text-[11px] text-slate-500 truncate">
                                       {p.brand || "Generic"}
-                                      {p.sku ? ` • SKU: ${p.sku}` : ""}
-                                      {` • Unit: ${p.primaryUnit}`}
+                                      {p.sku ? ` · ${p.sku}` : ""} · {p.primaryUnit}
                                     </div>
                                   </div>
-                                  <div className="text-right shrink-0 space-y-0.5">
-                                    <div className="text-[11px] font-medium text-slate-700">
-                                      Retail Stock:{" "}
-                                      <span
-                                        className={
-                                          (p.currentStock ?? 0) <= 0
-                                            ? "text-amber-700 font-semibold"
-                                            : "text-emerald-700 font-semibold"
-                                        }
-                                      >
-                                        {p.currentStock ?? 0} {p.primaryUnit}
-                                      </span>
-                                    </div>
-                                    {typeof p.purchasePrice === "number" && p.purchasePrice > 0 && (
-                                      <div className="text-[10px] text-slate-400">
-                                        Last Cost: ₹{p.purchasePrice.toFixed(2)}
-                                      </div>
-                                    )}
+                                  <div className="text-right shrink-0">
+                                    <span
+                                      className={`text-[11px] font-semibold ${
+                                        (p.currentStock ?? 0) <= 0 ? "text-amber-700" : "text-emerald-700"
+                                      }`}
+                                    >
+                                      {p.currentStock ?? 0} {p.primaryUnit}
+                                    </span>
                                   </div>
                                 </button>
                               );
@@ -1435,161 +1553,187 @@ function NewPurchaseModalContent({
                       </div>
                     )}
 
+                    {/* Linked Existing Product Compact Summary */}
                     {!item.isManualProduct && item.productId && (
-                      <div className="p-2.5 bg-emerald-50 border border-emerald-200/80 rounded-lg flex items-center justify-between flex-wrap gap-2 text-xs">
-                        <div className="flex items-center gap-2 text-emerald-900">
-                          <CheckCircle2 className="w-4 h-4 text-[#176B3A] shrink-0" />
-                          <span>
-                            Existing Inventory Product: <strong>{item.productName}</strong> ({item.brand})
-                            {item.sku ? ` • SKU: ${item.sku}` : ""}
-                            {` • Unit: ${item.primaryUnit}`}
+                      <div className="px-2.5 py-1.5 bg-emerald-50/90 border border-emerald-200 rounded-lg flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0 flex items-center gap-1.5 text-emerald-950">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#176B3A] shrink-0" />
+                          <span className="truncate">
+                            <strong>{item.productName}</strong>
+                            {item.brand ? ` (${item.brand})` : ""} · {item.primaryUnit}
                             {selectedProductObj !== undefined
-                              ? ` • Retail Stock: ${selectedProductObj.currentStock ?? 0} ${item.primaryUnit}`
+                              ? ` · Stock: ${selectedProductObj.currentStock ?? 0}`
                               : ""}
                           </span>
                         </div>
                         {(item.receivedQty || 0) === 0 && (
-                          <div className="flex items-center gap-3">
-                            <button
+                          <button
+                            type="button"
+                            onClick={() => handleToggleCatalogueSelector(item.id)}
+                            className="text-[11px] text-[#176B3A] hover:underline font-semibold shrink-0"
+                          >
+                            Change
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* New Product Fields (only shown when entering a new product) */}
+                    {(item.isManualProduct || !item.productId) && (
+                      <div className="space-y-2">
+                        {duplicateHintProduct && (
+                          <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between gap-2 text-xs text-amber-900">
+                            <span className="truncate">
+                              Exists: <strong>{duplicateHintProduct.name}</strong>
+                            </span>
+                            <Button
                               type="button"
-                              onClick={() => handleToggleCatalogueSelector(item.id)}
-                              className="text-[11px] text-[#176B3A] hover:underline font-semibold"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleProductSelect(item.id, duplicateHintProduct._id)}
+                              className="h-7 text-[11px] border-amber-300 bg-white text-amber-900 shrink-0"
                             >
-                              Change Product
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDisconnectCatalogue(item.id)}
-                              className="text-[11px] text-slate-600 hover:text-rose-600 underline font-medium"
+                              Use Existing
+                            </Button>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="sm:col-span-6">
+                            <label
+                              htmlFor={`prod-name-${item.id}`}
+                              className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
                             >
-                              Switch to New Product
-                            </button>
+                              Product Name *
+                            </label>
+                            <Input
+                              id={`prod-name-${item.id}`}
+                              placeholder="Enter product name"
+                              value={item.productName}
+                              onChange={(e) => {
+                                handleItemChange(item.id, "productName", e.target.value);
+                                clearFieldError(`item-${item.id}-name`);
+                              }}
+                              className={`h-9 bg-white text-xs sm:text-sm ${
+                                fieldErrors[`item-${item.id}-name`] ? "border-rose-500 ring-1 ring-rose-500" : ""
+                              }`}
+                            />
+                            {fieldErrors[`item-${item.id}-name`] && (
+                              <p className="mt-1 text-[11px] font-medium text-rose-600">
+                                {fieldErrors[`item-${item.id}-name`]}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 sm:col-span-6">
+                            <div>
+                              <label
+                                htmlFor={`prod-brand-${item.id}`}
+                                className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                              >
+                                Brand
+                              </label>
+                              <Input
+                                id={`prod-brand-${item.id}`}
+                                placeholder="Optional"
+                                value={item.brand}
+                                onChange={(e) => handleItemChange(item.id, "brand", e.target.value)}
+                                className="h-9 bg-white text-xs sm:text-sm"
+                              />
+                            </div>
+
+                            <div>
+                              <label
+                                htmlFor={`prod-unit-${item.id}`}
+                                className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                              >
+                                Unit *
+                              </label>
+                              <input
+                                id={`prod-unit-${item.id}`}
+                                list={`units-list-${item.id}`}
+                                type="text"
+                                placeholder="BAGS"
+                                value={item.primaryUnit}
+                                onChange={(e) => {
+                                  handleItemChange(item.id, "primaryUnit", e.target.value.toUpperCase());
+                                  clearFieldError(`item-${item.id}-unit`);
+                                }}
+                                className={`w-full h-9 px-2.5 rounded-lg border text-xs sm:text-sm bg-white text-slate-800 font-medium uppercase focus:outline-none focus:ring-2 focus:ring-[#176B3A] ${
+                                  fieldErrors[`item-${item.id}-unit`] ? "border-rose-500" : "border-slate-200"
+                                }`}
+                              />
+                              <datalist id={`units-list-${item.id}`}>
+                                {PRODUCT_UNITS.map((u) => (
+                                  <option key={u} value={u} />
+                                ))}
+                              </datalist>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 text-xs">
+                          <label className="flex items-center gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={item.saveToCatalogue}
+                              onChange={(e) => {
+                                handleItemChange(item.id, "saveToCatalogue", e.target.checked);
+                                clearFieldError(`item-${item.id}-product`);
+                              }}
+                              className="w-4 h-4 text-[#176B3A] rounded border-slate-300 focus:ring-[#176B3A]"
+                            />
+                            <span className="font-semibold text-slate-800">Save to Inventory Catalogue</span>
+                          </label>
+                          <span className="text-[11px] text-slate-500">
+                            {item.saveToCatalogue ? "Tracked stock" : "Purchase-only"}
+                          </span>
+                        </div>
+
+                        {item.saveToCatalogue && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <select
+                              value={item.manualCategoryId || ""}
+                              onChange={(e) =>
+                                handleItemChange(item.id, "manualCategoryId", e.target.value)
+                              }
+                              className="w-full h-8 px-2 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                            >
+                              <option value="">Category (Auto)</option>
+                              {categories.map((c) => (
+                                <option key={c._id} value={c._id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                            </select>
+                            <Input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              placeholder={`Selling ₹ (def ${item.unitPurchasePrice || 0})`}
+                              value={item.manualSellingPrice || ""}
+                              onChange={(e) =>
+                                handleItemChange(
+                                  item.id,
+                                  "manualSellingPrice",
+                                  parseFloat(e.target.value) || undefined
+                                )
+                              }
+                              className="h-8 text-xs bg-white"
+                            />
                           </div>
                         )}
                       </div>
                     )}
 
-                    {duplicateHintProduct && (
-                      <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between flex-wrap gap-2 text-xs text-amber-900">
-                        <span>
-                          Existing inventory product found:{" "}
-                          <strong>{duplicateHintProduct.name}</strong> ({duplicateHintProduct.brand})
-                          {duplicateHintProduct.sku ? ` [${duplicateHintProduct.sku}]` : ""}.
-                        </span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleProductSelect(item.id, duplicateHintProduct._id)}
-                          className="h-7 text-xs border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
-                        >
-                          Use Existing Product
-                        </Button>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                      <div className="md:col-span-6">
-                        <label
-                          htmlFor={`prod-name-${item.id}`}
-                          className="block text-[11px] font-bold text-slate-800 uppercase tracking-wider mb-1"
-                        >
-                          PRODUCT NAME *
-                        </label>
-                        <Input
-                          id={`prod-name-${item.id}`}
-                          placeholder="Enter product name"
-                          value={item.productName}
-                          disabled={Boolean(item.productId)}
-                          onChange={(e) => handleItemChange(item.id, "productName", e.target.value)}
-                          className={`h-9 text-xs sm:text-sm font-medium ${
-                            item.productId
-                              ? "bg-slate-100 text-slate-600 cursor-not-allowed"
-                              : "bg-white"
-                          }`}
-                        />
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label
-                          htmlFor={`prod-brand-${item.id}`}
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
-                        >
-                          BRAND (OPTIONAL)
-                        </label>
-                        <Input
-                          id={`prod-brand-${item.id}`}
-                          placeholder="e.g. Tata, Bayer"
-                          value={item.brand}
-                          disabled={Boolean(item.productId)}
-                          onChange={(e) => handleItemChange(item.id, "brand", e.target.value)}
-                          className={`h-9 text-xs sm:text-sm ${
-                            item.productId
-                              ? "bg-slate-100 text-slate-600 cursor-not-allowed"
-                              : "bg-white"
-                          }`}
-                        />
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label
-                          htmlFor={`prod-unit-${item.id}`}
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
-                        >
-                          UNIT *
-                        </label>
-                        <div className="relative">
-                          <input
-                            id={`prod-unit-${item.id}`}
-                            list={`units-list-${item.id}`}
-                            type="text"
-                            placeholder="e.g. BAGS, KG, L"
-                            value={item.primaryUnit}
-                            disabled={Boolean(item.productId)}
-                            onChange={(e) =>
-                              handleItemChange(item.id, "primaryUnit", e.target.value.toUpperCase())
-                            }
-                            className={`w-full h-9 px-3 rounded-lg border border-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#176B3A] font-medium uppercase ${
-                              item.productId
-                                ? "bg-slate-100 text-slate-600 cursor-not-allowed"
-                                : "bg-white text-slate-800"
-                            }`}
-                          />
-                          <datalist id={`units-list-${item.id}`}>
-                            {PRODUCT_UNITS.map((u) => (
-                              <option key={u} value={u} />
-                            ))}
-                          </datalist>
-                        </div>
-                        <div className="flex items-center gap-1 mt-1 flex-wrap">
-                          {["BAGS", "KG", "L", "PIECES", "BOXES", "BOTTLES"].map((quickUnit) => (
-                            <button
-                              key={quickUnit}
-                              type="button"
-                              disabled={Boolean(item.productId)}
-                              onClick={() => handleItemChange(item.id, "primaryUnit", quickUnit)}
-                              className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
-                                item.productId
-                                  ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed"
-                                  : item.primaryUnit === quickUnit
-                                  ? "bg-[#176B3A] text-white border-[#176B3A]"
-                                  : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
-                              }`}
-                            >
-                              {quickUnit}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {/* Qty, Cost Price, Discount, GST (2x2 on mobile, 4-col on sm+) */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div>
                         <label
                           htmlFor={`qty-${item.id}`}
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                          className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                         >
-                          QTY ({item.primaryUnit || "UNIT"}) *
+                          Qty ({item.primaryUnit || "UNIT"}) *
                         </label>
                         <Input
                           id={`qty-${item.id}`}
@@ -1597,19 +1741,27 @@ function NewPurchaseModalContent({
                           min="0.01"
                           step="any"
                           value={item.orderedQty}
-                          onChange={(e) =>
-                            handleItemChange(item.id, "orderedQty", parseFloat(e.target.value) || 0)
-                          }
-                          className="h-9 bg-white text-xs sm:text-sm"
+                          onChange={(e) => {
+                            handleItemChange(item.id, "orderedQty", parseFloat(e.target.value) || 0);
+                            clearFieldError(`item-${item.id}-qty`);
+                          }}
+                          className={`h-9 bg-white text-xs sm:text-sm ${
+                            fieldErrors[`item-${item.id}-qty`] ? "border-rose-500 ring-1 ring-rose-500" : ""
+                          }`}
                         />
+                        {fieldErrors[`item-${item.id}-qty`] && (
+                          <p className="mt-1 text-[11px] font-medium text-rose-600">
+                            {fieldErrors[`item-${item.id}-qty`]}
+                          </p>
+                        )}
                       </div>
 
                       <div>
                         <label
                           htmlFor={`price-${item.id}`}
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                          className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                         >
-                          COST PRICE (₹) *
+                          Rate (₹) *
                         </label>
                         <Input
                           id={`price-${item.id}`}
@@ -1618,23 +1770,31 @@ function NewPurchaseModalContent({
                           step="0.01"
                           disabled={(item.receivedQty || 0) > 0}
                           value={item.unitPurchasePrice}
-                          onChange={(e) =>
+                          onChange={(e) => {
                             handleItemChange(
                               item.id,
                               "unitPurchasePrice",
                               parseFloat(e.target.value) || 0
-                            )
-                          }
-                          className="h-9 bg-white text-xs sm:text-sm disabled:bg-slate-100 disabled:text-slate-500"
+                            );
+                            clearFieldError(`item-${item.id}-price`);
+                          }}
+                          className={`h-9 bg-white text-xs sm:text-sm disabled:bg-slate-100 disabled:text-slate-500 ${
+                            fieldErrors[`item-${item.id}-price`] ? "border-rose-500 ring-1 ring-rose-500" : ""
+                          }`}
                         />
+                        {fieldErrors[`item-${item.id}-price`] && (
+                          <p className="mt-1 text-[11px] font-medium text-rose-600">
+                            {fieldErrors[`item-${item.id}-price`]}
+                          </p>
+                        )}
                       </div>
 
                       <div>
                         <label
                           htmlFor={`disc-${item.id}`}
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                          className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                         >
-                          DISCOUNT (₹)
+                          Discount (₹)
                         </label>
                         <Input
                           id={`disc-${item.id}`}
@@ -1656,9 +1816,9 @@ function NewPurchaseModalContent({
                       <div>
                         <label
                           htmlFor={`tax-${item.id}`}
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                          className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                         >
-                          GST RATE
+                          GST %
                         </label>
                         <select
                           id={`tax-${item.id}`}
@@ -1678,105 +1838,32 @@ function NewPurchaseModalContent({
                       </div>
                     </div>
 
-                    {!item.productId && (
-                      <div className="p-3 bg-white rounded-lg border border-slate-200/90 text-xs space-y-2">
-                        <div className="flex items-center justify-between flex-wrap gap-2">
-                          <label className="flex items-center gap-2 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={item.saveToCatalogue}
-                              onChange={(e) =>
-                                handleItemChange(item.id, "saveToCatalogue", e.target.checked)
-                              }
-                              className="w-4 h-4 text-[#176B3A] rounded border-slate-300 focus:ring-[#176B3A]"
-                            />
-                            <span className="font-semibold text-slate-800">
-                              Save this product to Product Catalog
-                            </span>
-                          </label>
-                          <span className="text-[11px] text-slate-500">
-                            {item.saveToCatalogue
-                              ? "✓ Permanent catalogue item"
-                              : "Purchase-only item"}
-                          </span>
-                        </div>
-
-                        {item.saveToCatalogue && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                Category (Optional)
-                              </label>
-                              <select
-                                value={item.manualCategoryId || ""}
-                                onChange={(e) =>
-                                  handleItemChange(item.id, "manualCategoryId", e.target.value)
-                                }
-                                className="w-full h-8 px-2 rounded border border-slate-200 bg-white text-xs text-slate-800"
-                              >
-                                <option value="">-- Auto-Assign / General --</option>
-                                {categories.map((c) => (
-                                  <option key={c._id} value={c._id}>
-                                    {c.name}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                Selling Price (₹) — Optional
-                              </label>
-                              <Input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                placeholder={`Defaults to ₹${item.unitPurchasePrice || 0}`}
-                                value={item.manualSellingPrice || ""}
-                                onChange={(e) =>
-                                  handleItemChange(
-                                    item.id,
-                                    "manualSellingPrice",
-                                    parseFloat(e.target.value) || undefined
-                                  )
-                                }
-                                className="h-8 text-xs bg-white"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Multi-Batch Details */}
-                    <div className="p-3 bg-white rounded-lg border border-slate-200/80 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                            <Box className="w-3.5 h-3.5 text-[#176B3A]" />
-                            Batch Tracking ({item.batches.length})
+                    {/* Compact Batch & Expiry */}
+                    <div className="p-2.5 bg-white rounded-lg border border-slate-200/80 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Box className="w-3.5 h-3.5 text-[#176B3A]" />
+                          <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                            Batch ({item.batches.length})
                           </span>
                           {isBatchFullyAllocated ? (
-                            <span className="text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium px-2 py-0.5 rounded-full flex items-center gap-1">
-                              <Check className="w-3 h-3" /> {batchSum} / {item.orderedQty}{" "}
-                              {item.primaryUnit}
-                            </span>
-                          ) : isBatchOverAllocated ? (
-                            <span className="text-[11px] bg-rose-50 text-rose-700 border border-rose-200 font-medium px-2 py-0.5 rounded-full">
-                              Exceeds by {round2(batchSum - item.orderedQty)} {item.primaryUnit}
+                            <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold px-1.5 py-0.5 rounded-full">
+                              {batchSum}/{item.orderedQty}
                             </span>
                           ) : (
-                            <span className="text-[11px] bg-amber-50 text-amber-700 border border-amber-200 font-medium px-2 py-0.5 rounded-full">
-                              Unallocated: {round2(item.orderedQty - batchSum)} {item.primaryUnit}
+                            <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-200 font-semibold px-1.5 py-0.5 rounded-full">
+                              {isBatchOverAllocated
+                                ? `+${round2(batchSum - item.orderedQty)}`
+                                : `Rem ${round2(item.orderedQty - batchSum)}`}
                             </span>
                           )}
                         </div>
-
                         <button
                           type="button"
                           onClick={() => handleAddBatch(item.id)}
                           className="text-[11px] font-semibold text-[#176B3A] hover:underline"
                         >
-                          + Split / Add Batch
+                          + Split Batch
                         </button>
                       </div>
 
@@ -1788,41 +1875,25 @@ function NewPurchaseModalContent({
                             new Date(batch.manufacturingDate) > new Date(batch.expiryDate);
 
                           return (
-                            <div key={bIdx} className="space-y-1">
-                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center text-xs">
-                                <Input
-                                  id={`batch-no-${item.id}-${bIdx}`}
-                                  placeholder="Batch # (e.g. B-101)"
-                                  value={batch.batchNumber}
-                                  onChange={(e) =>
-                                    handleBatchChange(item.id, bIdx, "batchNumber", e.target.value)
-                                  }
-                                  className="h-8 text-xs font-mono uppercase bg-slate-50"
-                                />
-                                <Input
-                                  type="date"
-                                  title="Manufacturing Date"
-                                  value={batch.manufacturingDate || ""}
-                                  onChange={(e) =>
-                                    handleBatchChange(
-                                      item.id,
-                                      bIdx,
-                                      "manufacturingDate",
-                                      e.target.value
-                                    )
-                                  }
-                                  className="h-8 text-xs bg-slate-50"
-                                />
-                                <Input
-                                  type="date"
-                                  title="Expiry Date (Optional)"
-                                  value={batch.expiryDate || ""}
-                                  onChange={(e) =>
-                                    handleBatchChange(item.id, bIdx, "expiryDate", e.target.value)
-                                  }
-                                  className="h-8 text-xs bg-slate-50"
-                                />
-                                <div className="flex items-center gap-1.5">
+                            <div key={bIdx} className="space-y-1.5">
+                              <div className="grid grid-cols-12 gap-1.5 items-center">
+                                <div className="col-span-7 sm:col-span-4">
+                                  <Input
+                                    id={`batch-no-${item.id}-${bIdx}`}
+                                    placeholder="Batch # (e.g. B-101)"
+                                    value={batch.batchNumber}
+                                    onChange={(e) => {
+                                      handleBatchChange(item.id, bIdx, "batchNumber", e.target.value);
+                                      clearFieldError(`item-${item.id}-batch-${bIdx}`);
+                                    }}
+                                    className={`h-8 text-xs font-mono uppercase bg-slate-50 ${
+                                      fieldErrors[`item-${item.id}-batch-${bIdx}`]
+                                        ? "border-rose-500 ring-1 ring-rose-500"
+                                        : ""
+                                    }`}
+                                  />
+                                </div>
+                                <div className="col-span-5 sm:col-span-2 flex items-center gap-1">
                                   <Input
                                     id={`batch-qty-${item.id}-${bIdx}`}
                                     type="number"
@@ -1830,34 +1901,69 @@ function NewPurchaseModalContent({
                                     step="any"
                                     placeholder="Qty"
                                     value={batch.quantity}
-                                    onChange={(e) =>
+                                    onChange={(e) => {
                                       handleBatchChange(
                                         item.id,
                                         bIdx,
                                         "quantity",
                                         parseFloat(e.target.value) || 0
-                                      )
-                                    }
-                                    className="h-8 text-xs bg-slate-50 w-full sm:w-24"
+                                      );
+                                      clearFieldError(`item-${item.id}-batchqty-${bIdx}`);
+                                    }}
+                                    className={`h-8 text-xs bg-slate-50 ${
+                                      fieldErrors[`item-${item.id}-batchqty-${bIdx}`]
+                                        ? "border-rose-500 ring-1 ring-rose-500"
+                                        : ""
+                                    }`}
                                   />
-                                  <span className="text-[11px] text-slate-500 font-medium shrink-0">
-                                    {item.primaryUnit || "Unit"}
-                                  </span>
                                   {item.batches.length > 1 && (
                                     <button
                                       type="button"
                                       onClick={() => handleRemoveBatch(item.id, bIdx)}
-                                      className="text-slate-400 hover:text-rose-600 p-1 ml-auto shrink-0"
+                                      className="text-slate-400 hover:text-rose-600 p-1 shrink-0"
                                       title="Remove Batch"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
                                   )}
                                 </div>
+                                <div className="col-span-6 sm:col-span-3">
+                                  <Input
+                                    type="date"
+                                    aria-label="Manufacturing Date"
+                                    title="Manufacturing Date"
+                                    value={batch.manufacturingDate || ""}
+                                    onChange={(e) =>
+                                      handleBatchChange(
+                                        item.id,
+                                        bIdx,
+                                        "manufacturingDate",
+                                        e.target.value
+                                      )
+                                    }
+                                    className="h-8 text-[11px] bg-slate-50"
+                                  />
+                                </div>
+                                <div className="col-span-6 sm:col-span-3">
+                                  <Input
+                                    type="date"
+                                    aria-label="Expiry Date"
+                                    title="Expiry Date"
+                                    value={batch.expiryDate || ""}
+                                    onChange={(e) =>
+                                      handleBatchChange(item.id, bIdx, "expiryDate", e.target.value)
+                                    }
+                                    className="h-8 text-[11px] bg-slate-50"
+                                  />
+                                </div>
                               </div>
-                              {hasDateError && (
+                              {(fieldErrors[`item-${item.id}-batch-${bIdx}`] ||
+                                fieldErrors[`item-${item.id}-batchqty-${bIdx}`] ||
+                                hasDateError) && (
                                 <p className="text-[11px] text-rose-600 font-medium">
-                                  Expiry date must be on or after manufacturing date.
+                                  {fieldErrors[`item-${item.id}-batch-${bIdx}`] ||
+                                    fieldErrors[`item-${item.id}-batchqty-${bIdx}`] ||
+                                    "Expiry date must be on or after manufacturing date."}
                                 </p>
                               )}
                             </div>
@@ -1872,15 +1978,8 @@ function NewPurchaseModalContent({
                         (item.isManualProduct || !item.productId) && !item.saveToCatalogue;
                       if (isPurchaseOnlyLine) {
                         return (
-                          <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold bg-amber-100 text-amber-900 px-2 py-0.5 rounded">
-                                Purchase-Only (Non-Stock)
-                              </span>
-                              <span className="text-amber-800">
-                                Billed for supplier accounting only. Will NOT enter Warehouse Stock or Retail Inventory unless &ldquo;Save to Catalogue&rdquo; is checked.
-                              </span>
-                            </div>
+                          <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900">
+                            <strong>Purchase-Only:</strong> Supplier accounting only (no stock inward).
                           </div>
                         );
                       }
@@ -1895,92 +1994,95 @@ function NewPurchaseModalContent({
                       const splitMatched = Math.abs(splitAllocated - round2(item.orderedQty)) <= 0.001;
 
                       return (
-                        <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                              <MapPin className="w-3.5 h-3.5 text-[#176B3A]" />
-                              <span>Line Stock Destination</span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              {!item.isSplitDestination && (
-                                <select
-                                  value={item.destinationLocationId || ""}
-                                  onChange={(e) =>
-                                    handleItemChange(item.id, "destinationLocationId", e.target.value)
-                                  }
-                                  className="h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800 max-w-full sm:min-w-[230px]"
-                                >
-                                  <option value="">
-                                    Use Purchase Default ({defaultLoc ? `${defaultLoc.name}` : "None"})
-                                  </option>
-                                  {retailLoc && (
-                                    <option value={retailLoc.id}>
-                                      Inventory (Shop) — {retailLoc.name} ({retailLoc.code})
-                                    </option>
-                                  )}
-                                  {warehouseLocs.map((loc) => (
-                                    <option key={loc.id} value={loc.id}>
-                                      Warehouse (Godown) — {loc.name} ({loc.code})
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                              <Button
-                                type="button"
-                                variant={item.isSplitDestination ? "primary" : "outline"}
-                                size="sm"
-                                className="h-8 text-xs gap-1"
-                                onClick={() => {
-                                  if (item.isSplitDestination) {
-                                    handleItemChange(item.id, "isSplitDestination", false);
-                                  } else {
-                                    const firstLoc =
-                                      item.destinationLocationId ||
-                                      destinationLocationId ||
-                                      stockLocations[0]?.id ||
-                                      "";
-                                    const secondLoc =
-                                      stockLocations.find((l) => l.id !== firstLoc)?.id || firstLoc;
-                                    const half = round2(item.orderedQty / 2);
-                                    const rest = round2(item.orderedQty - half);
-                                    setItems((prev) =>
-                                      prev.map((it) =>
-                                        it.id === item.id
-                                          ? {
-                                              ...it,
-                                              isSplitDestination: true,
-                                              destinationSplits:
-                                                firstLoc !== secondLoc && item.orderedQty > 1
-                                                  ? [
-                                                      { destinationLocationId: firstLoc, quantity: half },
-                                                      { destinationLocationId: secondLoc, quantity: rest },
-                                                    ]
-                                                  : [
-                                                      {
-                                                        destinationLocationId: firstLoc,
-                                                        quantity: item.orderedQty,
-                                                      },
-                                                    ],
-                                            }
-                                          : it
-                                      )
-                                    );
-                                  }
+                        <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            {!item.isSplitDestination ? (
+                              <select
+                                value={item.destinationLocationId || ""}
+                                onChange={(e) => {
+                                  handleItemChange(item.id, "destinationLocationId", e.target.value);
+                                  clearFieldError(`item-${item.id}-dest`);
                                 }}
+                                aria-label="Line stock destination"
+                                className="flex-1 min-w-0 h-8 px-2 rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-800"
                               >
-                                <Split className="w-3.5 h-3.5" />
-                                {item.isSplitDestination ? "Single Destination" : "Split Destination"}
-                              </Button>
-                            </div>
+                                <option value="">
+                                  Default ({defaultLoc ? defaultLoc.name : "Select"})
+                                </option>
+                                {retailLoc && (
+                                  <option value={retailLoc.id}>
+                                    Retail — {retailLoc.name}
+                                  </option>
+                                )}
+                                {warehouseLocs.map((loc) => (
+                                  <option key={loc.id} value={loc.id}>
+                                    Warehouse — {loc.name} ({loc.code})
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="text-xs font-semibold text-slate-700">
+                                Split Destination ({splitAllocated}/{item.orderedQty})
+                              </span>
+                            )}
+                            <Button
+                              type="button"
+                              variant={item.isSplitDestination ? "primary" : "outline"}
+                              size="sm"
+                              className="h-8 text-xs gap-1 shrink-0"
+                              onClick={() => {
+                                if (item.isSplitDestination) {
+                                  handleItemChange(item.id, "isSplitDestination", false);
+                                } else {
+                                  const firstLoc =
+                                    item.destinationLocationId ||
+                                    destinationLocationId ||
+                                    stockLocations[0]?.id ||
+                                    "";
+                                  const secondLoc =
+                                    stockLocations.find((l) => l.id !== firstLoc)?.id || firstLoc;
+                                  const half = round2(item.orderedQty / 2);
+                                  const rest = round2(item.orderedQty - half);
+                                  setItems((prev) =>
+                                    prev.map((it) =>
+                                      it.id === item.id
+                                        ? {
+                                            ...it,
+                                            isSplitDestination: true,
+                                            destinationSplits:
+                                              firstLoc !== secondLoc && item.orderedQty > 1
+                                                ? [
+                                                    { destinationLocationId: firstLoc, quantity: half },
+                                                    { destinationLocationId: secondLoc, quantity: rest },
+                                                  ]
+                                                : [
+                                                    {
+                                                      destinationLocationId: firstLoc,
+                                                      quantity: item.orderedQty,
+                                                    },
+                                                  ],
+                                          }
+                                        : it
+                                    )
+                                  );
+                                }
+                              }}
+                            >
+                              <Split className="w-3.5 h-3.5" />
+                              {item.isSplitDestination ? "Single" : "Split"}
+                            </Button>
                           </div>
 
+                          {fieldErrors[`item-${item.id}-dest`] && (
+                            <p className="text-[11px] font-medium text-rose-600">
+                              {fieldErrors[`item-${item.id}-dest`]}
+                            </p>
+                          )}
+
                           {item.isSplitDestination && (
-                            <div className="space-y-2 pt-2 border-t border-slate-100">
+                            <div className="space-y-1.5 pt-1.5 border-t border-slate-100">
                               {lineSplits.map((split, sIdx) => (
-                                <div
-                                  key={sIdx}
-                                  className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-                                >
+                                <div key={sIdx} className="flex items-center gap-1.5">
                                   <select
                                     value={split.destinationLocationId}
                                     onChange={(e) => {
@@ -2001,73 +2103,66 @@ function NewPurchaseModalContent({
                                         )
                                       );
                                     }}
-                                    className="flex-1 h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800"
+                                    className="flex-1 min-w-0 h-8 px-2 rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-800"
                                   >
                                     {retailLoc && (
-                                      <option value={retailLoc.id}>
-                                        Inventory (Shop) — {retailLoc.name} ({retailLoc.code})
-                                      </option>
+                                      <option value={retailLoc.id}>Retail — {retailLoc.name}</option>
                                     )}
                                     {warehouseLocs.map((loc) => (
                                       <option key={loc.id} value={loc.id}>
-                                        Warehouse (Godown) — {loc.name} ({loc.code})
+                                        Warehouse — {loc.name} ({loc.code})
                                       </option>
                                     ))}
                                   </select>
-                                  <div className="flex items-center gap-2">
-                                    <input
-                                      type="number"
-                                      min="0.001"
-                                      step="any"
-                                      value={split.quantity}
-                                      onChange={(e) => {
-                                        const qtyVal = Number(e.target.value);
+                                  <input
+                                    type="number"
+                                    min="0.001"
+                                    step="any"
+                                    value={split.quantity}
+                                    onChange={(e) => {
+                                      const qtyVal = Number(e.target.value);
+                                      setItems((prev) =>
+                                        prev.map((it) =>
+                                          it.id === item.id
+                                            ? {
+                                                ...it,
+                                                destinationSplits: (it.destinationSplits || []).map(
+                                                  (sp, i) =>
+                                                    i === sIdx ? { ...sp, quantity: qtyVal } : sp
+                                                ),
+                                              }
+                                            : it
+                                        )
+                                      );
+                                    }}
+                                    className="w-20 h-8 px-2 rounded-md border border-slate-200 bg-slate-50 text-xs font-mono text-right text-slate-800"
+                                  />
+                                  {lineSplits.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
                                         setItems((prev) =>
                                           prev.map((it) =>
                                             it.id === item.id
                                               ? {
                                                   ...it,
-                                                  destinationSplits: (it.destinationSplits || []).map(
-                                                    (sp, i) =>
-                                                      i === sIdx ? { ...sp, quantity: qtyVal } : sp
-                                                  ),
+                                                  destinationSplits: (
+                                                    it.destinationSplits || []
+                                                  ).filter((_, i) => i !== sIdx),
                                                 }
                                               : it
                                           )
                                         );
                                       }}
-                                      className="w-24 h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs font-mono text-right text-slate-800"
-                                    />
-                                    <span className="text-[11px] text-slate-500 uppercase w-12">
-                                      {item.primaryUnit}
-                                    </span>
-                                    {lineSplits.length > 1 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setItems((prev) =>
-                                            prev.map((it) =>
-                                              it.id === item.id
-                                                ? {
-                                                    ...it,
-                                                    destinationSplits: (
-                                                      it.destinationSplits || []
-                                                    ).filter((_, i) => i !== sIdx),
-                                                  }
-                                                : it
-                                            )
-                                          );
-                                        }}
-                                        className="p-1.5 text-rose-500 hover:bg-rose-50 rounded"
-                                        aria-label="Remove split destination"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
+                                      className="p-1 text-rose-500 hover:bg-rose-50 rounded shrink-0"
+                                      aria-label="Remove split destination"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                 </div>
                               ))}
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <div className="flex items-center justify-between pt-0.5">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2102,12 +2197,12 @@ function NewPurchaseModalContent({
                                       )
                                     );
                                   }}
-                                  className="text-xs font-semibold text-[#176B3A] hover:underline inline-flex items-center gap-1"
+                                  className="text-[11px] font-semibold text-[#176B3A] hover:underline inline-flex items-center gap-1"
                                 >
-                                  <Plus className="w-3.5 h-3.5" /> Add Split Location
+                                  <Plus className="w-3 h-3" /> Add Location
                                 </button>
                                 <Badge variant={splitMatched ? "success" : "warning"} size="sm">
-                                  Allocated: {splitAllocated} / {item.orderedQty} {item.primaryUnit}
+                                  {splitAllocated} / {item.orderedQty} {item.primaryUnit}
                                 </Badge>
                               </div>
                             </div>
@@ -2116,78 +2211,69 @@ function NewPurchaseModalContent({
                       );
                     })()}
 
-                    <div className="pt-2 border-t border-slate-200/60 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-2">
-                      <div className="flex items-center gap-3 flex-wrap">
-                        <span>
-                          Gross: <strong className="text-slate-700">₹{calc.gross.toFixed(2)}</strong>
-                        </span>
-                        {calc.discount > 0 && (
-                          <span className="text-emerald-700">
-                            Disc: <strong>-₹{calc.discount.toFixed(2)}</strong>
-                          </span>
-                        )}
-                        <span>
-                          Taxable:{" "}
-                          <strong className="text-slate-700">₹{calc.taxable.toFixed(2)}</strong>
-                        </span>
-                        <span>
-                          GST ({item.taxRate}%):{" "}
-                          <strong className="text-slate-700">₹{calc.tax.toFixed(2)}</strong>
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-600 font-medium">Line Total: </span>
-                        <strong className="text-sm font-bold text-slate-900">
-                          ₹{calc.lineTotal.toFixed(2)}
-                        </strong>
-                      </div>
+                    {/* Compact Line Total Row */}
+                    <div className="pt-1.5 border-t border-slate-200/70 flex items-center justify-between text-[11px] text-slate-600">
+                      <span>
+                        Taxable ₹{calc.taxable.toFixed(2)} · GST {item.taxRate}% (₹{calc.tax.toFixed(2)})
+                      </span>
+                      <span className="text-xs font-bold text-slate-900">
+                        Total: ₹{calc.lineTotal.toFixed(2)}
+                      </span>
                     </div>
                   </div>
                 );
               })}
-            </CardContent>
-          </Card>
+            </div>
 
-          {/* Section 3: Payment & Totals */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-            <Card className="lg:col-span-2 border border-slate-200/80 shadow-xs p-3.5 space-y-2.5">
-              <CardHeader className="p-0 pb-2 border-b border-slate-100">
-                <CardTitle className="text-xs sm:text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleAddItem}
+              className="w-full py-2 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/40 text-xs font-semibold text-[#176B3A] hover:bg-emerald-50 transition-colors flex items-center justify-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Another Product
+            </button>
+          </div>
+
+          {/* Section D: Purchase Summary & Payment */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="lg:col-span-2 rounded-xl border border-slate-200/90 bg-white p-3 sm:p-4 space-y-2.5 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <CreditCard className="w-4 h-4 text-[#176B3A]" />
                   Payment &amp; Notes
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="p-0 space-y-2.5">
-                <div>
-                  <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
-                    <label
-                      htmlFor="amount-paid-input"
-                      className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider"
+                </span>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setAmountPaid(totals.grandTotal)}
+                    className="px-2 py-0.5 rounded bg-emerald-50 text-[#176B3A] font-semibold hover:bg-emerald-100"
+                  >
+                    Pay Full
+                  </button>
+                  {amountPaid > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAmountPaid(0);
+                        setPaymentReference("");
+                      }}
+                      className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 hover:bg-slate-200"
                     >
-                      Amount Paid (₹)
-                    </label>
-                    <div className="flex items-center gap-1.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setAmountPaid(totals.grandTotal)}
-                        className="px-2 py-0.5 rounded bg-emerald-50 text-[#176B3A] font-semibold hover:bg-emerald-100 transition-colors"
-                      >
-                        Pay Full (₹{totals.grandTotal.toFixed(2)})
-                      </button>
-                      {amountPaid > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAmountPaid(0);
-                            setPaymentReference("");
-                          }}
-                          className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors"
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="amount-paid-input"
+                    className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
+                  >
+                    Amount Paid (₹)
+                  </label>
                   <Input
                     id="amount-paid-input"
                     type="number"
@@ -2196,208 +2282,159 @@ function NewPurchaseModalContent({
                     placeholder="0.00"
                     value={amountPaid || ""}
                     onChange={(e) => setAmountPaid(parseFloat(e.target.value) || 0)}
-                    className="h-9 bg-white font-mono text-sm w-full sm:max-w-xs"
+                    className="h-9 bg-white font-mono text-sm"
                   />
                 </div>
-
-                {amountPaid > totals.grandTotal && (
-                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-800">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>
-                      Supplier Advance: <strong>₹{(amountPaid - totals.grandTotal).toFixed(2)}</strong>
-                    </span>
-                  </div>
-                )}
-
-                {amountPaid > 0 && (
-                  <div className="p-2.5 bg-slate-50 border border-slate-200/80 rounded-lg">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label
-                          htmlFor="payment-method-select"
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
-                        >
-                          Payment Method *
-                        </label>
-                        <select
-                          id="payment-method-select"
-                          value={paymentMethod}
-                          onChange={(e) => setPaymentMethod(e.target.value as any)}
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
-                        >
-                          <option value="CASH">Cash</option>
-                          <option value="UPI">UPI</option>
-                          <option value="BANK_TRANSFER">Bank Transfer</option>
-                          <option value="CHEQUE">Cheque</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="payment-ref-input"
-                          className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
-                        >
-                          Reference / UTR #
-                        </label>
-                        <Input
-                          id="payment-ref-input"
-                          placeholder={
-                            paymentMethod === "UPI"
-                              ? "UPI Ref / UTR #"
-                              : paymentMethod === "BANK_TRANSFER"
-                              ? "NEFT / RTGS UTR #"
-                              : paymentMethod === "CHEQUE"
-                              ? "Cheque #"
-                              : "Voucher # (optional)"
-                          }
-                          value={paymentReference}
-                          onChange={(e) => setPaymentReference(e.target.value)}
-                          className="h-9 bg-white text-xs sm:text-sm"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
 
                 <div>
                   <label
                     htmlFor="internal-notes-input"
-                    className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1"
+                    className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
                   >
                     Notes (Optional)
                   </label>
                   <Input
                     id="internal-notes-input"
-                    placeholder="e.g. Transport, Vehicle #, Driver"
+                    placeholder="Vehicle #, Transport, etc."
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     className="h-9 bg-white text-xs sm:text-sm"
                   />
                 </div>
-              </CardContent>
-            </Card>
+              </div>
 
-            <Card className="border border-slate-200/80 shadow-xs p-3.5">
-              <CardHeader className="p-0 pb-2 border-b border-slate-100">
-                <CardTitle className="text-xs sm:text-sm font-semibold text-slate-800">
-                  Totals
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="p-0 pt-2.5 space-y-1.5 text-xs">
-                <div className="flex justify-between text-slate-600">
-                  <span>Subtotal:</span>
-                  <span className="font-mono">₹{totals.gross.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Discount:</span>
-                  <span className="font-mono text-emerald-700">-₹{totals.discount.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Taxable:</span>
-                  <span className="font-mono">₹{totals.taxable.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>GST:</span>
-                  <span className="font-mono">₹{totals.tax.toFixed(2)}</span>
-                </div>
-                <div className="border-t border-slate-200/80 pt-1.5 flex justify-between font-bold text-sm text-slate-900">
-                  <span>Invoice Total:</span>
-                  <span className="font-mono text-[#176B3A]">
-                    ₹{totals.grandTotal.toFixed(2)}
+              {amountPaid > totals.grandTotal && (
+                <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-800">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Supplier Advance: <strong>₹{(amountPaid - totals.grandTotal).toFixed(2)}</strong>
                   </span>
                 </div>
-                <div className="border-t border-slate-100 pt-1.5 flex justify-between text-slate-600">
-                  <span>Amount Paid:</span>
-                  <span className="font-mono text-emerald-700">
-                    {amountPaid > 0 ? `-₹${amountPaid.toFixed(2)}` : "₹0.00"}
-                  </span>
-                </div>
-                {amountPaid > totals.grandTotal && (
-                  <div className="flex justify-between font-semibold text-xs text-amber-700">
-                    <span>Advance Credit:</span>
-                    <span className="font-mono">+₹{(amountPaid - totals.grandTotal).toFixed(2)}</span>
+              )}
+
+              {amountPaid > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 bg-slate-50 border border-slate-200/80 rounded-lg">
+                  <div>
+                    <label
+                      htmlFor="payment-method-select"
+                      className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
+                    >
+                      Payment Method *
+                    </label>
+                    <select
+                      id="payment-method-select"
+                      value={paymentMethod}
+                      onChange={(e) => setPaymentMethod(e.target.value as any)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm text-slate-800"
+                    >
+                      <option value="CASH">Cash</option>
+                      <option value="UPI">UPI</option>
+                      <option value="BANK_TRANSFER">Bank Transfer</option>
+                      <option value="CHEQUE">Cheque</option>
+                    </select>
                   </div>
-                )}
-                <div className="flex justify-between font-semibold text-xs text-rose-700">
-                  <span>Outstanding:</span>
-                  <span className="font-mono">₹{outstanding.toFixed(2)}</span>
+
+                  <div>
+                    <label
+                      htmlFor="payment-ref-input"
+                      className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1"
+                    >
+                      Reference / UTR #
+                    </label>
+                    <Input
+                      id="payment-ref-input"
+                      placeholder={
+                        paymentMethod === "UPI"
+                          ? "UPI Ref / UTR #"
+                          : paymentMethod === "BANK_TRANSFER"
+                          ? "NEFT / RTGS UTR #"
+                          : paymentMethod === "CHEQUE"
+                          ? "Cheque #"
+                          : "Voucher # (optional)"
+                      }
+                      value={paymentReference}
+                      onChange={(e) => setPaymentReference(e.target.value)}
+                      className="h-9 bg-white text-xs sm:text-sm"
+                    />
+                  </div>
                 </div>
-              </CardContent>
-            </Card>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200/90 bg-white p-3 sm:p-4 space-y-1.5 text-xs shadow-2xs">
+              <p className="text-xs sm:text-sm font-bold text-slate-900 pb-1.5 border-b border-slate-100">
+                Purchase Summary
+              </p>
+              <div className="flex justify-between text-slate-600 pt-1">
+                <span>Subtotal</span>
+                <span className="font-mono">₹{totals.gross.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Discount</span>
+                <span className="font-mono text-emerald-700">-₹{totals.discount.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>GST</span>
+                <span className="font-mono">₹{totals.tax.toFixed(2)}</span>
+              </div>
+              <div className="border-t border-slate-200 pt-1.5 flex justify-between font-bold text-sm text-slate-900">
+                <span>Grand Total</span>
+                <span className="font-mono text-[#176B3A]">₹{totals.grandTotal.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Amount Paid</span>
+                <span className="font-mono text-emerald-700">
+                  {amountPaid > 0 ? `-₹${amountPaid.toFixed(2)}` : "₹0.00"}
+                </span>
+              </div>
+              {amountPaid > totals.grandTotal && (
+                <div className="flex justify-between font-semibold text-amber-700">
+                  <span>Supplier Advance</span>
+                  <span className="font-mono">+₹{(amountPaid - totals.grandTotal).toFixed(2)}</span>
+                </div>
+              )}
+              <div className="flex justify-between font-semibold text-rose-700">
+                <span>Outstanding</span>
+                <span className="font-mono">₹{outstanding.toFixed(2)}</span>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Compact Destination Summary Bar */}
-        {stockLocations.length > 0 && (
-          <div className="shrink-0 px-3.5 sm:px-5 py-2 border-t border-emerald-100 bg-emerald-50/70">
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-700">
-              <span className="font-semibold text-emerald-900 inline-flex items-center gap-1 mr-1">
-                <MapPin className="w-3.5 h-3.5 text-[#176B3A]" />
-                Destinations:
-              </span>
-              {items.map((it, idx) => {
-                const label = it.productName || `Line #${idx + 1}`;
-                const isPurchaseOnlyLine =
-                  (it.isManualProduct || !it.productId) && !it.saveToCatalogue;
-                if (isPurchaseOnlyLine) {
-                  return (
-                    <span
-                      key={it.id}
-                      className="inline-flex items-center gap-1 rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-amber-900"
-                    >
-                      <strong>{label}:</strong> Non-Stock (Purchase-Only)
-                    </span>
-                  );
-                }
-                if (it.isSplitDestination && (it.destinationSplits || []).length > 0) {
-                  const parts = (it.destinationSplits || []).map((sp) => {
-                    const loc = stockLocations.find((l) => l.id === sp.destinationLocationId);
-                    return `${loc ? loc.name : "Select location"}: ${sp.quantity} ${it.primaryUnit}`;
-                  });
-                  return (
-                    <span
-                      key={it.id}
-                      className="inline-flex items-center gap-1 rounded bg-white border border-emerald-200 px-2 py-0.5"
-                    >
-                      <strong className="text-slate-900">{label}:</strong> {parts.join(" + ")}
-                    </span>
-                  );
-                }
-                const loc = stockLocations.find(
-                  (l) => l.id === (it.destinationLocationId || destinationLocationId)
-                );
-                return (
-                  <span
-                    key={it.id}
-                    className="inline-flex items-center gap-1 rounded bg-white border border-emerald-200 px-2 py-0.5"
-                  >
-                    <strong className="text-slate-900">{label}:</strong> {it.orderedQty}{" "}
-                    {it.primaryUnit} &rarr;{" "}
-                    <span className="font-medium text-[#176B3A]">
-                      {loc
-                        ? `${loc.type === "RETAIL" ? "Retail Inventory" : loc.name}`
-                        : "Select destination"}
-                    </span>
-                  </span>
-                );
-              })}
+        {/* Sticky Bottom Action Bar */}
+        <div className="shrink-0 px-3 sm:px-5 py-2.5 border-t border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex items-center justify-between sm:justify-start gap-3">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                Grand Total
+              </p>
+              <p className="text-sm sm:text-base font-bold font-mono text-[#176B3A]">
+                ₹{totals.grandTotal.toFixed(2)}
+              </p>
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={submitting}
+              onClick={onClose}
+              className="sm:hidden h-8 px-3 text-xs"
+            >
+              Cancel
+            </Button>
           </div>
-        )}
 
-        {/* Sticky Modal Footer */}
-        <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-slate-200 bg-white flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={submitting}
-            onClick={onClose}
-            className="w-full sm:w-auto justify-center"
-          >
-            Cancel
-          </Button>
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={submitting}
+              onClick={onClose}
+              className="hidden sm:inline-flex"
+            >
+              Cancel
+            </Button>
             {isEditMode ? (
               <Button
                 type="button"
@@ -2411,15 +2448,15 @@ function NewPurchaseModalContent({
                 Save Changes
               </Button>
             ) : (
-              <>
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   disabled={submitting}
                   onClick={() => handleSubmit(false)}
-                  leftIcon={<Clock className="w-4 h-4" />}
-                  className="w-full sm:w-auto justify-center"
+                  leftIcon={<Clock className="w-3.5 h-3.5" />}
+                  className="w-full sm:w-auto justify-center text-xs px-2 sm:px-3"
                 >
                   Save as Pending Receipt
                 </Button>
@@ -2429,12 +2466,12 @@ function NewPurchaseModalContent({
                   size="sm"
                   loading={submitting}
                   onClick={() => handleSubmit(true)}
-                  leftIcon={<CheckCircle2 className="w-4 h-4" />}
-                  className="w-full sm:w-auto justify-center"
+                  leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                  className="w-full sm:w-auto justify-center text-xs px-2 sm:px-3"
                 >
                   Receive Goods Now
                 </Button>
-              </>
+              </div>
             )}
           </div>
         </div>

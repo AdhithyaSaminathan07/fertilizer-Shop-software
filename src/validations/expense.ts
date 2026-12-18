@@ -45,6 +45,7 @@ export const expenseFilterQuerySchema = z.object({
   endDate: z.string().optional(),
   createdById: z.string().optional(),
   status: z.enum(["RECORDED", "REVERSED"]).optional(),
+  sortBy: z.enum(["date_desc", "date_asc", "amount_desc", "amount_asc"]).optional(),
   page: z.number().int().positive().default(1),
   limit: z.number().int().min(1).max(100).default(20),
 });
@@ -64,6 +65,7 @@ export const cashbookFilterQuerySchema = z.object({
   endDate: z.string().optional(),
   paymentMethod: z.enum(["CASH", "UPI", "BANK_TRANSFER", "CHEQUE", "ALL"]).optional().default("ALL"),
   module: z.enum(["SALES", "CUSTOMER_KHATA", "EXPENSES", "SUPPLIERS", "PURCHASES", "CASHBOOK", "ALL"]).optional().default("ALL"),
+  direction: z.enum(["IN", "OUT", "ALL"]).optional().default("ALL"),
   search: z.string().optional(),
   page: z.number().int().positive().default(1),
   limit: z.number().int().min(1).max(200).default(50),

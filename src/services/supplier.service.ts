@@ -25,6 +25,9 @@ export async function listSuppliers(params: SupplierFilterParams = {}): Promise<
     totalSuppliers: number;
     activeSuppliers: number;
     totalOutstanding: number;
+    totalGrossOutstanding: number;
+    totalAvailableAdvance: number;
+    totalNetPayable: number;
   };
 }> {
   await connectDB();
@@ -82,6 +85,34 @@ export async function listSuppliers(params: SupplierFilterParams = {}): Promise<
               ],
             },
           },
+          totalAvailableAdvance: {
+            $sum: {
+              $cond: [
+                { $ne: ["$status", "ARCHIVED"] },
+                { $ifNull: ["$advanceBalance", 0] },
+                0,
+              ],
+            },
+          },
+          totalNetPayable: {
+            $sum: {
+              $cond: [
+                { $ne: ["$status", "ARCHIVED"] },
+                {
+                  $max: [
+                    0,
+                    {
+                      $subtract: [
+                        { $ifNull: ["$outstandingBalance", 0] },
+                        { $ifNull: ["$advanceBalance", 0] },
+                      ],
+                    },
+                  ],
+                },
+                0,
+              ],
+            },
+          },
         },
       },
     ]),
@@ -91,6 +122,8 @@ export async function listSuppliers(params: SupplierFilterParams = {}): Promise<
     totalSuppliers: 0,
     activeSuppliers: 0,
     totalOutstanding: 0,
+    totalAvailableAdvance: 0,
+    totalNetPayable: 0,
   };
 
   const suppliers: ISupplier[] = docs.map((doc: any) => ({
@@ -122,7 +155,10 @@ export async function listSuppliers(params: SupplierFilterParams = {}): Promise<
     summary: {
       totalSuppliers: summary.totalSuppliers,
       activeSuppliers: summary.activeSuppliers,
-      totalOutstanding: Number(summary.totalOutstanding.toFixed(2)),
+      totalOutstanding: Number((summary.totalOutstanding || 0).toFixed(2)),
+      totalGrossOutstanding: Number((summary.totalOutstanding || 0).toFixed(2)),
+      totalAvailableAdvance: Number((summary.totalAvailableAdvance || 0).toFixed(2)),
+      totalNetPayable: Number((summary.totalNetPayable || 0).toFixed(2)),
     },
   };
 }

@@ -129,7 +129,9 @@ export interface ISalesFilterParams {
   search?: string;
   customerId?: string;
   paymentMethod?: string;
+  paymentStatus?: string;
   status?: string;
+  productOnly?: boolean;
   fromDate?: string;
   toDate?: string;
   page?: number;

@@ -340,9 +340,16 @@ export async function getWarehouseStockList(filters?: {
     let expiryStatus = "NO_EXPIRY";
     let daysRemaining: number | null = null;
     if (batch.expiryDate) {
-      daysRemaining = Math.ceil(
-        (new Date(batch.expiryDate).getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
-      );
+      const toIstYmd = (d: Date) =>
+        new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Kolkata",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(d);
+      const [ty, tm, td] = toIstYmd(now).split("-").map(Number);
+      const [ey, em, ed] = toIstYmd(new Date(batch.expiryDate)).split("-").map(Number);
+      daysRemaining = Math.ceil((Date.UTC(ey, em - 1, ed) - Date.UTC(ty, tm - 1, td)) / (1000 * 60 * 60 * 24));
       if (daysRemaining < 0) expiryStatus = "EXPIRED";
       else if (daysRemaining <= 7) expiryStatus = "EXPIRING_7D";
       else if (daysRemaining <= 30) expiryStatus = "EXPIRING_30D";
@@ -1725,8 +1732,16 @@ export async function getWarehouseMovements(filters?: {
   const locObjId = hasValidLoc ? new mongoose.Types.ObjectId(filters!.locationId!) : null;
 
   const dateFilter: Record<string, Date> = {};
-  if (filters?.startDate) dateFilter.$gte = new Date(filters.startDate);
-  if (filters?.endDate) dateFilter.$lte = new Date(new Date(filters.endDate).getTime() + 86400000);
+  if (filters?.startDate) {
+    dateFilter.$gte = /^\d{4}-\d{2}-\d{2}$/.test(filters.startDate.trim())
+      ? new Date(`${filters.startDate.trim()}T00:00:00.000+05:30`)
+      : new Date(filters.startDate);
+  }
+  if (filters?.endDate) {
+    dateFilter.$lte = /^\d{4}-\d{2}-\d{2}$/.test(filters.endDate.trim())
+      ? new Date(`${filters.endDate.trim()}T23:59:59.999+05:30`)
+      : new Date(filters.endDate);
+  }
   const hasDateFilter = Boolean(filters?.startDate || filters?.endDate);
 
   const adjQuery: Record<string, unknown> = {

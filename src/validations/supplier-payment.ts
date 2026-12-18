@@ -25,7 +25,8 @@ export const createSupplierPaymentSchema = z
       .or(z.date().optional()),
     amount: z
       .number()
-      .positive("Payment amount must be greater than zero"),
+      .min(0, "Payment amount cannot be negative"),
+    applyAvailableAdvance: z.boolean().optional().default(false),
     paymentMethod: z.enum(["CASH", "UPI", "BANK_TRANSFER", "CHEQUE"]),
     paymentReference: z
       .string()
@@ -47,6 +48,13 @@ export const createSupplierPaymentSchema = z
       .optional()
       .or(z.literal("")),
   })
+  .refine(
+    (data) => data.amount > 0 || data.applyAvailableAdvance === true,
+    {
+      message: "Payment amount must be greater than zero",
+      path: ["amount"],
+    }
+  )
   .refine(
     (data) => {
       if (!data.allocations || data.allocations.length === 0) return true;

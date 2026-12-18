@@ -21,7 +21,10 @@ import {
   ChevronRight,
   Filter,
   ClipboardList,
+  CreditCard,
+  Wallet,
 } from "lucide-react";
+import { RecordPaymentDialog } from "@/components/supplier-payments";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -52,6 +55,9 @@ export function SupplierManager() {
     totalSuppliers: 0,
     activeSuppliers: 0,
     totalOutstanding: 0,
+    totalGrossOutstanding: 0,
+    totalAvailableAdvance: 0,
+    totalNetPayable: 0,
   });
 
   // Dialog states
@@ -59,6 +65,7 @@ export function SupplierManager() {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isArchiveOpen, setIsArchiveOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<ISupplier | null>(null);
+  const [paymentSupplier, setPaymentSupplier] = useState<ISupplier | null>(null);
 
   // Form states
   const [formName, setFormName] = useState("");
@@ -285,32 +292,27 @@ export function SupplierManager() {
   return (
     <div className="space-y-6">
       {/* Top Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              Suppliers Directory
-            </h1>
-            <Badge variant="agri" size="sm" className="hidden sm:inline-flex">
-              Phase 5A
-            </Badge>
-          </div>
-          <p className="mt-1 text-sm text-slate-500">
-            Manage manufacturer accounts, distributor contact profiles, GSTIN details, and ledger balances.
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+            Suppliers
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">
+            Manage supplier profiles, invoice payables, advances, and payments.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link href="/purchases">
-            <Button variant="outline" size="md" className="gap-2">
+            <Button variant="outline" size="sm" className="gap-1.5">
               <ClipboardList className="h-4 w-4" />
-              <span className="hidden sm:inline">Purchase Orders</span>
+              <span>Purchase Orders</span>
             </Button>
           </Link>
           <Button
             onClick={() => setRefreshKey((k) => k + 1)}
             variant="outline"
-            size="md"
-            className="gap-2"
+            size="sm"
+            className="gap-1.5"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             <span className="hidden sm:inline">Refresh</span>
@@ -318,8 +320,8 @@ export function SupplierManager() {
           <Button
             onClick={handleOpenAdd}
             variant="primary"
-            size="md"
-            className="gap-2 shadow-sm"
+            size="sm"
+            className="gap-1.5 shadow-sm"
           >
             <Plus className="h-4 w-4" />
             <span>Add Supplier</span>
@@ -327,77 +329,89 @@ export function SupplierManager() {
         </div>
       </div>
 
-      {/* KPI Metric Summary Cards - Responsive 2-column on mobile, 3-column on tablet/desktop */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-3">
-        {/* Card 1: Active Suppliers */}
+      {/* KPI Metric Summary Cards */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 lg:gap-3">
+        {/* 1. Total Suppliers */}
         <Card className="border-slate-200/80 bg-white shadow-xs">
-          <CardContent className="flex h-full flex-col justify-between p-3 sm:p-5">
-            <div>
-              <div className="flex items-start justify-between gap-1.5 sm:items-center">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:text-xs">
-                  Active Suppliers
-                </p>
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 sm:h-11 sm:w-11 sm:rounded-xl">
-                  <Truck className="h-3.5 w-3.5 sm:h-6 sm:w-6" />
-                </div>
-              </div>
-              <div className="mt-1 sm:mt-1.5">
-                <p className="text-lg font-bold text-slate-900 sm:text-2xl">
-                  {stats.activeSuppliers}
-                </p>
+          <CardContent className="p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Total Suppliers
+              </p>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+                <Building2 className="h-3.5 w-3.5" />
               </div>
             </div>
-            <p className="mt-1.5 text-[10px] text-slate-500 sm:mt-2 sm:text-xs">
-              Total registered: <span className="font-semibold text-slate-700">{stats.totalSuppliers}</span>
+            <p className="mt-1.5 text-lg font-bold text-slate-900 sm:text-xl">
+              {stats.totalSuppliers}
             </p>
           </CardContent>
         </Card>
 
-        {/* Card 2: Total Outstanding Balance */}
+        {/* 2. Active Suppliers */}
         <Card className="border-slate-200/80 bg-white shadow-xs">
-          <CardContent className="flex h-full flex-col justify-between p-3 sm:p-5">
-            <div>
-              <div className="flex items-start justify-between gap-1.5 sm:items-center">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:text-xs">
-                  Total Outstanding
-                </p>
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700 sm:h-11 sm:w-11 sm:rounded-xl">
-                  <Building2 className="h-3.5 w-3.5 sm:h-6 sm:w-6" />
-                </div>
-              </div>
-              <div className="mt-1 sm:mt-1.5">
-                <p className="truncate text-base font-bold text-amber-700 sm:text-2xl">
-                  {formatCurrency(stats.totalOutstanding)}
-                </p>
+          <CardContent className="p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Active Suppliers
+              </p>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                <Truck className="h-3.5 w-3.5" />
               </div>
             </div>
-            <p className="mt-1.5 line-clamp-1 text-[10px] text-slate-500 sm:mt-2 sm:line-clamp-none sm:text-xs">
-              Recognized payable balances against confirmed GRNs
+            <p className="mt-1.5 text-lg font-bold text-emerald-700 sm:text-xl">
+              {stats.activeSuppliers}
             </p>
           </CardContent>
         </Card>
 
-        {/* Card 3: GST Compliance (occupies col 1 of row 2 on mobile) */}
-        <Card className="border-slate-200/80 bg-white shadow-xs">
-          <CardContent className="flex h-full flex-col justify-between p-3 sm:p-5">
-            <div>
-              <div className="flex items-start justify-between gap-1.5 sm:items-center">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:text-xs">
-                  GST Compliance
-                </p>
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 sm:h-11 sm:w-11 sm:rounded-xl">
-                  <ShieldCheck className="h-3.5 w-3.5 sm:h-6 sm:w-6" />
-                </div>
-              </div>
-              <div className="mt-1 sm:mt-1.5">
-                <p className="text-lg font-bold text-slate-900 sm:text-2xl">
-                  {suppliers.filter((s) => s.gstin).length}{" "}
-                  <span className="text-xs font-normal text-slate-500 sm:text-sm">with GSTIN</span>
-                </p>
+        {/* 3. Gross Outstanding */}
+        <Card className="border-amber-200/80 bg-white shadow-xs">
+          <CardContent className="p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
+                Gross Outstanding
+              </p>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                <CreditCard className="h-3.5 w-3.5" />
               </div>
             </div>
-            <p className="mt-1.5 text-[10px] text-slate-500 sm:mt-2 sm:text-xs">
-              Tax-compliant verified vendors
+            <p className="mt-1.5 truncate text-base font-bold text-amber-700 sm:text-xl">
+              {formatCurrency(stats.totalGrossOutstanding ?? stats.totalOutstanding)}
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* 4. Available Supplier Advances */}
+        <Card className="border-emerald-200/80 bg-white shadow-xs">
+          <CardContent className="p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                Available Advances
+              </p>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                <Wallet className="h-3.5 w-3.5" />
+              </div>
+            </div>
+            <p className="mt-1.5 truncate text-base font-bold text-emerald-700 sm:text-xl">
+              {formatCurrency(stats.totalAvailableAdvance)}
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* 5. Net Payable */}
+        <Card className="col-span-2 border-slate-200/80 bg-white shadow-xs sm:col-span-1">
+          <CardContent className="p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                Net Payable
+              </p>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              </div>
+            </div>
+            <p className="mt-1.5 truncate text-base font-bold text-slate-900 sm:text-xl">
+              {formatCurrency(stats.totalNetPayable)}
             </p>
           </CardContent>
         </Card>
@@ -467,133 +481,26 @@ export function SupplierManager() {
         </Card>
       ) : (
         <>
-          {/* Mobile Card List (< sm) */}
-          <div className="grid grid-cols-1 gap-3 sm:hidden">
-            {suppliers.map((sup) => (
-              <Card key={sup.id} className="border-slate-200 bg-white shadow-xs">
-                <CardContent className="p-4">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h3 className="font-semibold text-slate-900">{sup.name}</h3>
-                      {sup.contactPerson && (
-                        <p className="text-xs text-slate-500">Contact: {sup.contactPerson}</p>
-                      )}
-                    </div>
-                    <Badge
-                      variant={
-                        sup.status === "ACTIVE"
-                          ? "success"
-                          : sup.status === "INACTIVE"
-                          ? "neutral"
-                          : "danger"
-                      }
-                      size="sm"
-                    >
-                      {sup.status}
-                    </Badge>
-                  </div>
+          {/* Mobile & Tablet Card List (< lg) */}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:hidden">
+            {suppliers.map((sup) => {
+              const gross = Math.max(0, sup.outstandingBalance || 0);
+              const adv = Math.max(0, sup.advanceBalance || 0);
+              const netPayable = Math.max(0, gross - adv);
+              const excessAdv = Math.max(0, adv - gross);
 
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-600">
-                    <div className="flex items-center gap-1.5">
-                      <Phone className="h-3.5 w-3.5 text-slate-400" />
-                      <a href={`tel:${sup.phone}`} className="text-emerald-700 hover:underline">
-                        {sup.phone}
-                      </a>
-                    </div>
-                    {sup.gstin ? (
-                      <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                        <Building2 className="h-3.5 w-3.5 text-slate-400" />
-                        <span>{sup.gstin}</span>
-                      </div>
-                    ) : (
-                      <span className="text-slate-400 italic">No GSTIN</span>
-                    )}
-                  </div>
-
-                  {sup.address?.city && (
-                    <div className="mt-2 flex items-center gap-1 text-xs text-slate-500">
-                      <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                      <span>
-                        {sup.address.city}
-                        {sup.address.state ? `, ${sup.address.state}` : ""}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-                    <div>
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400">Outstanding</p>
-                      <p className="text-sm font-bold text-amber-700">
-                        {formatCurrency(sup.outstandingBalance)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleOpenEdit(sup)}
-                        className="h-8 px-2 text-xs"
-                      >
-                        <Edit2 className="h-3.5 w-3.5" />
-                      </Button>
-                      <Link href={`/suppliers/${sup.id}`}>
-                        <Button size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs">
-                          <span>Profile</span>
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </Button>
-                      </Link>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-
-          {/* Desktop Table View (>= sm) */}
-          <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs sm:block">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-slate-50/80">
-                  <TableHead className="font-semibold text-slate-700">Supplier Name & Contact</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Phone & Email</TableHead>
-                  <TableHead className="font-semibold text-slate-700">GSTIN / City</TableHead>
-                  <TableHead className="font-semibold text-slate-700">Status</TableHead>
-                  <TableHead className="text-right font-semibold text-slate-700">Outstanding Balance</TableHead>
-                  <TableHead className="text-right font-semibold text-slate-700">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {suppliers.map((sup) => (
-                  <TableRow key={sup.id} className="hover:bg-slate-50/60">
-                    <TableCell>
-                      <Link href={`/suppliers/${sup.id}`} className="group block">
-                        <p className="font-semibold text-slate-900 group-hover:text-emerald-700">
+              return (
+                <Card key={sup.id} className="border-slate-200 bg-white shadow-xs">
+                  <CardContent className="p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <Link href={`/suppliers/${sup.id}`} className="block truncate font-semibold text-slate-900 hover:text-emerald-700">
                           {sup.name}
-                        </p>
+                        </Link>
                         {sup.contactPerson && (
-                          <p className="text-xs text-slate-500">Contact: {sup.contactPerson}</p>
+                          <p className="truncate text-xs text-slate-500">{sup.contactPerson}</p>
                         )}
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      <p className="text-sm font-medium text-slate-800">{sup.phone}</p>
-                      {sup.email && (
-                        <p className="text-xs text-slate-500">{sup.email}</p>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {sup.gstin ? (
-                        <span className="font-mono text-xs font-semibold text-slate-800">
-                          {sup.gstin}
-                        </span>
-                      ) : (
-                        <span className="text-xs italic text-slate-400">Unregistered</span>
-                      )}
-                      {sup.address?.city && (
-                        <p className="text-xs text-slate-500">{sup.address.city}, {sup.address.state || "TN"}</p>
-                      )}
-                    </TableCell>
-                    <TableCell>
+                      </div>
                       <Badge
                         variant={
                           sup.status === "ACTIVE"
@@ -606,44 +513,221 @@ export function SupplierManager() {
                       >
                         {sup.status}
                       </Badge>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <span className="font-bold text-slate-900">
-                        {formatCurrency(sup.outstandingBalance)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                      <a href={`tel:${sup.phone}`} className="flex items-center gap-1 text-emerald-700 hover:underline">
+                        <Phone className="h-3.5 w-3.5 text-slate-400" />
+                        <span>{sup.phone}</span>
+                      </a>
+                      {sup.gstin && (
+                        <span className="font-mono text-[11px] text-slate-600">{sup.gstin}</span>
+                      )}
+                      {sup.address?.city && (
+                        <span className="flex items-center gap-1 text-slate-500">
+                          <MapPin className="h-3 w-3 text-slate-400" />
+                          {sup.address.city}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2.5 text-center">
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Gross Due
+                        </p>
+                        <p className="mt-0.5 truncate text-xs font-bold text-amber-700 sm:text-sm">
+                          {formatCurrency(gross)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Advance
+                        </p>
+                        <p className="mt-0.5 truncate text-xs font-bold text-emerald-700 sm:text-sm">
+                          {formatCurrency(adv)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Net Payable
+                        </p>
+                        <p className="mt-0.5 truncate text-xs font-bold text-slate-900 sm:text-sm">
+                          {formatCurrency(netPayable)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {excessAdv > 0 && (
+                      <p className="mt-1.5 text-[11px] font-medium text-emerald-700">
+                        Excess Advance: {formatCurrency(excessAdv)}
+                      </p>
+                    )}
+
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                      <div className="flex items-center gap-1.5">
                         <Link href={`/suppliers/${sup.id}`}>
                           <Button size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs">
                             <span>View</span>
-                            <ExternalLink className="h-3.5 w-3.5" />
+                            <ChevronRight className="h-3.5 w-3.5" />
                           </Button>
                         </Link>
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => handleOpenEdit(sup)}
-                          className="h-8 px-2 text-xs"
-                          title="Edit Supplier"
+                          className="h-8 px-2.5 text-xs"
                         >
                           <Edit2 className="h-3.5 w-3.5" />
                         </Button>
-                        {sup.status !== "ARCHIVED" && (
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => setPaymentSupplier(sup)}
+                        className="h-8 gap-1 px-2.5 text-xs"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                        <span>Record Payment</span>
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table View (>= lg) */}
+          <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:block">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-slate-50/80">
+                  <TableHead className="font-semibold text-slate-700">Supplier</TableHead>
+                  <TableHead className="font-semibold text-slate-700">Contact</TableHead>
+                  <TableHead className="font-semibold text-slate-700">GSTIN / City</TableHead>
+                  <TableHead className="text-right font-semibold text-slate-700">Gross Outstanding</TableHead>
+                  <TableHead className="text-right font-semibold text-slate-700">Available Advance</TableHead>
+                  <TableHead className="text-right font-semibold text-slate-700">Net Payable</TableHead>
+                  <TableHead className="font-semibold text-slate-700">Status</TableHead>
+                  <TableHead className="text-right font-semibold text-slate-700">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {suppliers.map((sup) => {
+                  const gross = Math.max(0, sup.outstandingBalance || 0);
+                  const adv = Math.max(0, sup.advanceBalance || 0);
+                  const netPayable = Math.max(0, gross - adv);
+                  const excessAdv = Math.max(0, adv - gross);
+
+                  return (
+                    <TableRow key={sup.id} className="hover:bg-slate-50/60">
+                      <TableCell>
+                        <Link href={`/suppliers/${sup.id}`} className="group block">
+                          <p className="font-semibold text-slate-900 group-hover:text-emerald-700">
+                            {sup.name}
+                          </p>
+                          {sup.contactPerson && (
+                            <p className="text-xs text-slate-500">{sup.contactPerson}</p>
+                          )}
+                        </Link>
+                      </TableCell>
+                      <TableCell>
+                        <p className="text-sm font-medium text-slate-800">{sup.phone}</p>
+                        {sup.email && (
+                          <p className="text-xs text-slate-500">{sup.email}</p>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {sup.gstin ? (
+                          <span className="font-mono text-xs font-semibold text-slate-800">
+                            {sup.gstin}
+                          </span>
+                        ) : (
+                          <span className="text-xs italic text-slate-400">Unregistered</span>
+                        )}
+                        {sup.address?.city && (
+                          <p className="text-xs text-slate-500">
+                            {sup.address.city}, {sup.address.state || "TN"}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <span className="font-semibold text-amber-700">
+                          {formatCurrency(gross)}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <span className="font-semibold text-emerald-700">
+                          {formatCurrency(adv)}
+                        </span>
+                        {excessAdv > 0 && (
+                          <p className="text-[11px] font-medium text-emerald-600">
+                            Excess: {formatCurrency(excessAdv)}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <span className="font-bold text-slate-900">
+                          {formatCurrency(netPayable)}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={
+                            sup.status === "ACTIVE"
+                              ? "success"
+                              : sup.status === "INACTIVE"
+                              ? "neutral"
+                              : "danger"
+                          }
+                          size="sm"
+                        >
+                          {sup.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Link href={`/suppliers/${sup.id}`}>
+                            <Button size="sm" variant="outline" className="h-8 gap-1 px-2.5 text-xs">
+                              <span>View</span>
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </Button>
+                          </Link>
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => handleOpenArchive(sup)}
-                            className="h-8 px-2 text-xs text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-                            title="Archive Supplier"
+                            onClick={() => handleOpenEdit(sup)}
+                            className="h-8 px-2 text-xs"
+                            title="Edit Supplier"
                           >
-                            <Archive className="h-3.5 w-3.5" />
+                            <Edit2 className="h-3.5 w-3.5" />
                           </Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => setPaymentSupplier(sup)}
+                            className="h-8 gap-1 px-2.5 text-xs"
+                            title="Record Supplier Payment"
+                          >
+                            <CreditCard className="h-3.5 w-3.5" />
+                            <span>Pay</span>
+                          </Button>
+                          {sup.status !== "ARCHIVED" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleOpenArchive(sup)}
+                              className="h-8 px-2 text-xs text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                              title="Archive Supplier"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
@@ -1003,6 +1087,22 @@ export function SupplierManager() {
           </div>
         </div>
       </Dialog>
+
+      {/* Record Supplier Payment Dialog */}
+      {paymentSupplier && (
+        <RecordPaymentDialog
+          open={!!paymentSupplier}
+          onOpenChange={(open) => {
+            if (!open) setPaymentSupplier(null);
+          }}
+          supplierId={paymentSupplier.id}
+          supplierName={paymentSupplier.name}
+          availableAdvance={paymentSupplier.advanceBalance}
+          onSuccess={() => {
+            setRefreshKey((k) => k + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -1165,11 +1165,19 @@ export async function getCustomerPayments(params: {
 
   if (fromDate || toDate) {
     filter.paymentDate = {};
-    if (fromDate) filter.paymentDate.$gte = new Date(fromDate);
+    if (fromDate) {
+      filter.paymentDate.$gte = /^\d{4}-\d{2}-\d{2}$/.test(fromDate.trim())
+        ? new Date(`${fromDate.trim()}T00:00:00.000+05:30`)
+        : new Date(fromDate);
+    }
     if (toDate) {
-      const end = new Date(toDate);
-      end.setHours(23, 59, 59, 999);
-      filter.paymentDate.$lte = end;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(toDate.trim())) {
+        filter.paymentDate.$lte = new Date(`${toDate.trim()}T23:59:59.999+05:30`);
+      } else {
+        const end = new Date(toDate);
+        end.setHours(23, 59, 59, 999);
+        filter.paymentDate.$lte = end;
+      }
     }
   }
 

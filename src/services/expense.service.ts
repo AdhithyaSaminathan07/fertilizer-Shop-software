@@ -524,6 +524,23 @@ export async function getExpenses(filter: IExpenseFilter): Promise<{
   page: number;
   limit: number;
   totalPages: number;
+  analytics: {
+    recordedTotal: number;
+    recordedCount: number;
+    reversedCount: number;
+    categoryBreakdown: Array<{
+      categoryId: string;
+      categoryName: string;
+      totalAmount: number;
+      count: number;
+      percentage: number;
+    }>;
+    paymentMethodBreakdown: Array<{
+      paymentMethod: string;
+      totalAmount: number;
+      count: number;
+    }>;
+  };
 }> {
   await connectDB();
 
@@ -559,23 +576,90 @@ export async function getExpenses(filter: IExpenseFilter): Promise<{
   if (filter.startDate || filter.endDate) {
     query.expenseDate = {};
     if (filter.startDate) {
-      query.expenseDate.$gte = new Date(filter.startDate);
+      query.expenseDate.$gte = /^\d{4}-\d{2}-\d{2}$/.test(filter.startDate.trim())
+        ? new Date(`${filter.startDate.trim()}T00:00:00.000+05:30`)
+        : new Date(filter.startDate);
     }
     if (filter.endDate) {
-      const eod = new Date(filter.endDate);
-      eod.setHours(23, 59, 59, 999);
-      query.expenseDate.$lte = eod;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(filter.endDate.trim())) {
+        query.expenseDate.$lte = new Date(`${filter.endDate.trim()}T23:59:59.999+05:30`);
+      } else {
+        const eod = new Date(filter.endDate);
+        eod.setHours(23, 59, 59, 999);
+        query.expenseDate.$lte = eod;
+      }
     }
   }
+
+  const sortSpec: Record<string, 1 | -1> =
+    filter.sortBy === "date_asc"
+      ? { expenseDate: 1, createdAt: 1 }
+      : filter.sortBy === "amount_desc"
+        ? { amount: -1, expenseDate: -1 }
+        : filter.sortBy === "amount_asc"
+          ? { amount: 1, expenseDate: -1 }
+          : { expenseDate: -1, createdAt: -1 };
 
   const page = filter.page && filter.page > 0 ? filter.page : 1;
   const limit = filter.limit && filter.limit > 0 ? filter.limit : 20;
   const skip = (page - 1) * limit;
 
-  const [expenses, total] = await Promise.all([
-    Expense.find(query).sort({ expenseDate: -1, createdAt: -1 }).skip(skip).limit(limit).lean(),
+  // Recorded totals exclude REVERSED expenses
+  const recordedQuery = filter.status ? query : { ...query, status: "RECORDED" };
+
+  const [expenses, total, facetAgg, reversedCount] = await Promise.all([
+    Expense.find(query).sort(sortSpec).skip(skip).limit(limit).lean(),
     Expense.countDocuments(query),
+    filter.status === "REVERSED"
+      ? Promise.resolve([])
+      : Expense.aggregate([
+          { $match: recordedQuery },
+          {
+            $facet: {
+              totals: [{ $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } }],
+              byCategory: [
+                {
+                  $group: {
+                    _id: { categoryId: "$categoryId", categoryName: "$categoryName" },
+                    totalAmount: { $sum: "$amount" },
+                    count: { $sum: 1 },
+                  },
+                },
+                { $sort: { totalAmount: -1 } },
+              ],
+              byMethod: [
+                {
+                  $group: {
+                    _id: "$paymentMethod",
+                    totalAmount: { $sum: "$amount" },
+                    count: { $sum: 1 },
+                  },
+                },
+                { $sort: { totalAmount: -1 } },
+              ],
+            },
+          },
+        ]),
+    Expense.countDocuments({ ...query, status: "REVERSED" }),
   ]);
+
+  const facet = facetAgg[0] || { totals: [], byCategory: [], byMethod: [] };
+  const recordedTotal = round2(facet.totals[0]?.total || 0);
+  const recordedCount = facet.totals[0]?.count || 0;
+
+  const categoryBreakdown = (facet.byCategory || []).map((c: any) => ({
+    categoryId: c._id.categoryId.toString(),
+    categoryName: c._id.categoryName,
+    totalAmount: round2(c.totalAmount),
+    count: c.count,
+    percentage: recordedTotal > 0 ? round2((c.totalAmount / recordedTotal) * 100) : 0,
+  }));
+
+  const paymentMethodBreakdown = (facet.byMethod || []).map((m: any) => ({
+    paymentMethod: m._id || "OTHER",
+    totalAmount: round2(m.totalAmount),
+    count: m.count,
+  }));
 
   const mapped: IExpense[] = expenses.map((e: any) => ({
     _id: e._id.toString(),
@@ -618,6 +702,13 @@ export async function getExpenses(filter: IExpenseFilter): Promise<{
     page,
     limit,
     totalPages: Math.ceil(total / limit) || 1,
+    analytics: {
+      recordedTotal,
+      recordedCount,
+      reversedCount,
+      categoryBreakdown,
+      paymentMethodBreakdown,
+    },
   };
 }
 
@@ -630,14 +721,19 @@ export async function getExpenseSummary(
 ): Promise<IExpenseSummary> {
   await connectDB();
 
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const todayYmd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const [y, m] = todayYmd.split("-").map(Number);
+  const startOfToday = new Date(`${todayYmd}T00:00:00.000+05:30`);
+  const endOfToday = new Date(`${todayYmd}T23:59:59.999+05:30`);
+  const startOfMonth = new Date(`${y}-${String(m).padStart(2, "0")}-01T00:00:00.000+05:30`);
+  const startOfYear = new Date(`${y}-01-01T00:00:00.000+05:30`);
 
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const startOfYear = new Date(now.getFullYear(), 0, 1);
-
-  const [todayAgg, monthAgg, yearAgg, catAgg, recent] = await Promise.all([
+  const [todayAgg, monthAgg, yearAgg, lifetimeAgg, catAgg, recent] = await Promise.all([
     Expense.aggregate([
       {
         $match: {
@@ -652,6 +748,10 @@ export async function getExpenseSummary(
           count: { $sum: 1 },
         },
       },
+    ]),
+    Expense.aggregate([
+      { $match: { status: "RECORDED" } },
+      { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
     ]),
     Expense.aggregate([
       {
@@ -669,6 +769,10 @@ export async function getExpenseSummary(
       },
     ]),
     Expense.aggregate([
+      { $match: { status: "RECORDED" } },
+      { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
+    ]),
+    Expense.aggregate([
       {
         $match: {
           status: "RECORDED",
@@ -682,6 +786,10 @@ export async function getExpenseSummary(
           count: { $sum: 1 },
         },
       },
+    ]),
+    Expense.aggregate([
+      { $match: { status: "RECORDED" } },
+      { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
     ]),
     Expense.aggregate([
       {
@@ -726,6 +834,8 @@ export async function getExpenseSummary(
   const monthCount = monthAgg[0] ? monthAgg[0].count : 0;
   const yearTotal = yearAgg[0] ? round2(yearAgg[0].total) : 0;
   const yearCount = yearAgg[0] ? yearAgg[0].count : 0;
+  const lifetimeTotal = lifetimeAgg[0] ? round2(lifetimeAgg[0].total) : 0;
+  const lifetimeCount = lifetimeAgg[0] ? lifetimeAgg[0].count : 0;
 
   const totalFilteredMonth = catAgg.reduce((acc, curr) => acc + curr.totalAmount, 0);
 
@@ -765,6 +875,8 @@ export async function getExpenseSummary(
     monthCount,
     yearTotal,
     yearCount,
+    lifetimeTotal,
+    lifetimeCount,
     categoryBreakdown,
     recentExpenses,
   };

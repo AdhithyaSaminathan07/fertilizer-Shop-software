@@ -319,8 +319,22 @@ export default function SupplierProfilePage() {
           <span>Back to Suppliers Directory</span>
         </Link>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {supplier.status !== "ARCHIVED" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => setIsRecordPaymentOpen(true)}
+              className="gap-1.5 bg-[#176B3A] hover:bg-[#12552e] text-white shadow-xs"
+            >
+              <CreditCard className="h-3.5 w-3.5" />
+              <span>Record Payment</span>
+            </Button>
+          )}
+
           <Button
+            type="button"
             size="sm"
             variant="outline"
             onClick={handleOpenEdit}

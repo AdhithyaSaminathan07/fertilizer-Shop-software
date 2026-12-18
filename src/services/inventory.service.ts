@@ -99,13 +99,18 @@ export function getExpiryBucket(expiryDate: Date): {
   bucket: ExpiryBucket;
   daysRemaining: number;
 } {
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const expTime = new Date(
-    expiryDate.getFullYear(),
-    expiryDate.getMonth(),
-    expiryDate.getDate()
-  ).getTime();
+  const toIstYmd = (d: Date) =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(d);
+
+  const [ty, tm, td] = toIstYmd(new Date()).split("-").map(Number);
+  const [ey, em, ed] = toIstYmd(expiryDate).split("-").map(Number);
+  const startOfToday = Date.UTC(ty, tm - 1, td);
+  const expTime = Date.UTC(ey, em - 1, ed);
 
   const diffMs = expTime - startOfToday;
   const daysRemaining = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
@@ -1841,7 +1846,7 @@ export async function getInventoryValuation(params?: {
 
   let totalValuation = 0;
   let totalQuantity = 0;
-  const unitMap = new Map<string, { unit: string; totalQuantity: number; productCount: number }>();
+  const unitMap = new Map<string, { unit: string; totalQuantity: number; productCount: number; valuation: number }>();
 
   const categoryMap = new Map<
     string,
@@ -1878,9 +1883,10 @@ export async function getInventoryValuation(params?: {
     totalQuantity = round2(totalQuantity + currentStock);
 
     const unitKey = prod.primaryUnit || "PCS";
-    const uEntry = unitMap.get(unitKey) || { unit: unitKey, totalQuantity: 0, productCount: 0 };
+    const uEntry = unitMap.get(unitKey) || { unit: unitKey, totalQuantity: 0, productCount: 0, valuation: 0 };
     uEntry.totalQuantity = round2(uEntry.totalQuantity + currentStock);
     uEntry.productCount += 1;
+    uEntry.valuation = round2(uEntry.valuation + prodValuation);
     unitMap.set(unitKey, uEntry);
 
     const catId = prod.categoryId?._id?.toString() || "unknown";

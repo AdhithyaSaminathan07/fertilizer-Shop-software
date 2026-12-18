@@ -250,7 +250,7 @@ async function loadAllAuthoritativeTransactions(): Promise<{
         status: "RECORDED",
         paymentDate: { $gte: effectiveDate },
       })
-        .select("paymentNumber paymentDate supplierSnapshot amount paymentMethod paymentReference notes createdByName")
+        .select("paymentNumber paymentDate supplierSnapshot amount paymentMethod paymentReference allocations notes createdByName")
         .lean(),
 
       // 5. Received/Partially Received Purchases with upfront cash payments
@@ -362,8 +362,18 @@ async function loadAllAuthoritativeTransactions(): Promise<{
     });
   }
 
-  // Transform Supplier Payments (Money Out)
+  // Transform Supplier Payments (Money Out) and track allocations by purchaseId
+  const allocatedByPurchaseId = new Map<string, number>();
   for (const sp of supplierPayments as any[]) {
+    for (const alloc of sp.allocations || []) {
+      const pid = alloc.purchaseId?.toString();
+      if (pid) {
+        allocatedByPurchaseId.set(
+          pid,
+          round2((allocatedByPurchaseId.get(pid) || 0) + Number(alloc.allocatedAmount || 0))
+        );
+      }
+    }
     const suppName = sp.supplierSnapshot?.name || "Supplier";
     const method = normalizeMethod(sp.paymentMethod);
     rawTxns.push({
@@ -382,17 +392,20 @@ async function loadAllAuthoritativeTransactions(): Promise<{
     });
   }
 
-  // Transform Purchase Upfront Payments (Money Out, excluding absorbed advances AND excess upfront SupplierPayments)
+  // Transform Purchase Upfront Payments (Money Out, excluding absorbed advances AND SupplierPayment allocations)
   for (const p of purchases as any[]) {
     const absorbedAdvances = (p.advanceAdjustments || []).reduce(
       (sum: number, adj: any) => sum + (adj.amount || 0),
       0
     );
+    const allocatedViaPayments = allocatedByPurchaseId.get(p._id.toString()) || 0;
     const cappedPaidOnBill =
       typeof p.grandTotal === "number" && p.grandTotal > 0
         ? Math.min(p.amountPaid || 0, p.grandTotal)
         : p.amountPaid || 0;
-    const actualDirectCashPaid = round2(Math.max(0, cappedPaidOnBill - absorbedAdvances));
+    const actualDirectCashPaid = round2(
+      Math.max(0, cappedPaidOnBill - absorbedAdvances - allocatedViaPayments)
+    );
     if (actualDirectCashPaid > 0) {
       const suppName = p.supplierSnapshot?.name || "Supplier";
       const method = normalizeMethod(p.paymentMethod);
@@ -673,6 +686,7 @@ export async function getCashbookLedger(filter: {
   endDate?: string;
   paymentMethod?: string;
   module?: string;
+  direction?: string;
   search?: string;
   page?: number;
   limit?: number;
@@ -699,6 +713,8 @@ export async function getCashbookLedger(filter: {
     if (filter.module && filter.module !== "ALL") {
       if (entry.module !== filter.module) return false;
     }
+    if (filter.direction === "IN" && entry.inflow <= 0) return false;
+    if (filter.direction === "OUT" && entry.outflow <= 0) return false;
     if (filter.search && filter.search.trim()) {
       const s = filter.search.trim().toLowerCase();
       if (
@@ -770,13 +786,19 @@ export async function getCashbookReports(params: {
 
   const { transactions, openingBase } = await loadAllAuthoritativeTransactions();
 
-  const startBound = start ? new Date(start) : null;
+  const startBound = start
+    ? /^\d{4}-\d{2}-\d{2}$/.test(start.trim())
+      ? new Date(`${start.trim()}T00:00:00.000+05:30`)
+      : new Date(start)
+    : null;
   const endBound = end
-    ? (() => {
-        const d = new Date(end);
-        d.setHours(23, 59, 59, 999);
-        return d;
-      })()
+    ? /^\d{4}-\d{2}-\d{2}$/.test(end.trim())
+      ? new Date(`${end.trim()}T23:59:59.999+05:30`)
+      : (() => {
+          const d = new Date(end);
+          d.setHours(23, 59, 59, 999);
+          return d;
+        })()
     : null;
 
   const openingBalances: ICashbookBalances = {
@@ -791,6 +813,13 @@ export async function getCashbookReports(params: {
   const periodOutflows: ICashbookBalances = { cash: 0, upi: 0, bank: 0, cheque: 0, total: 0 };
 
   const dailyMap = new Map<string, { inflow: number; outflow: number }>();
+  const moduleMap = new Map<string, { module: string; inflow: number; outflow: number; count: number }>();
+  const istFmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
 
   for (const txn of transactions) {
     const isBeforeStart = startBound && txn.date < startBound;
@@ -824,12 +853,19 @@ export async function getCashbookReports(params: {
     periodInflows.total = round2(periodInflows.total + txn.inflow);
     periodOutflows.total = round2(periodOutflows.total + txn.outflow);
 
-    // Group by day YYYY-MM-DD
-    const dayKey = txn.date.toISOString().split("T")[0];
+    // Group by day YYYY-MM-DD (Asia/Kolkata)
+    const dayKey = istFmt.format(txn.date);
     const dayStat = dailyMap.get(dayKey) || { inflow: 0, outflow: 0 };
     dayStat.inflow = round2(dayStat.inflow + txn.inflow);
     dayStat.outflow = round2(dayStat.outflow + txn.outflow);
     dailyMap.set(dayKey, dayStat);
+
+    const modKey = txn.module || "CASHBOOK";
+    const modStat = moduleMap.get(modKey) || { module: modKey, inflow: 0, outflow: 0, count: 0 };
+    modStat.inflow = round2(modStat.inflow + txn.inflow);
+    modStat.outflow = round2(modStat.outflow + txn.outflow);
+    modStat.count += 1;
+    moduleMap.set(modKey, modStat);
   }
 
   const closingBalances: ICashbookBalances = {
@@ -936,8 +972,9 @@ export async function getCashbookReports(params: {
     summary,
     methodBreakdown,
     categoryBreakdown,
+    moduleBreakdown: Array.from(moduleMap.values()).sort((a, b) => (b.inflow + b.outflow) - (a.inflow + a.outflow)),
     dailyTimeline,
-  };
+  } as ICashbookReport & { moduleBreakdown: Array<{ module: string; inflow: number; outflow: number; count: number }> };
 }
 
 /**

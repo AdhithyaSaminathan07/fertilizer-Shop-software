@@ -5,7 +5,7 @@ import { SupplierManager } from "@/components/settings/supplier-manager";
 
 export default function SuppliersPage() {
   return (
-    <div className="max-w-5xl mx-auto py-4">
+    <div className="min-w-0 pb-6">
       <SupplierManager />
     </div>
   );

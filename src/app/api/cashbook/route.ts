@@ -19,6 +19,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const endDate = searchParams.get("endDate") || undefined;
   const paymentMethod = searchParams.get("paymentMethod") || undefined;
   const moduleParam = searchParams.get("module") || undefined;
+  const direction = searchParams.get("direction") || undefined;
   const search = searchParams.get("search") || undefined;
   const page = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : 1;
   const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : 50;
@@ -28,6 +29,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     endDate,
     paymentMethod,
     module: moduleParam,
+    direction,
     search,
     page,
     limit,

@@ -21,7 +21,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const search = searchParams.get("search") || undefined;
   const customerId = searchParams.get("customerId") || undefined;
   const paymentMethod = searchParams.get("paymentMethod") || undefined;
+  const paymentStatus = searchParams.get("paymentStatus") || undefined;
   const status = searchParams.get("status") || undefined;
+  const productOnly = searchParams.get("productOnly") || undefined;
   const fromDate = searchParams.get("fromDate") || undefined;
   const toDate = searchParams.get("toDate") || undefined;
   const page = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : 1;
@@ -31,7 +33,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     search,
     customerId,
     paymentMethod,
+    paymentStatus,
     status,
+    productOnly,
     fromDate,
     toDate,
     page,

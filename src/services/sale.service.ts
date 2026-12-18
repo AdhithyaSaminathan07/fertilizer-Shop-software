@@ -968,7 +968,9 @@ export async function getSales(params: ISalesFilterParams) {
     search,
     customerId,
     paymentMethod,
+    paymentStatus,
     status,
+    productOnly,
     fromDate,
     toDate,
     page = 1,
@@ -976,6 +978,10 @@ export async function getSales(params: ISalesFilterParams) {
   } = params;
 
   const filter: any = {};
+
+  if (productOnly) {
+    filter.items = { $not: { $elemMatch: { itemType: "RENTAL_SERVICE" } } };
+  }
 
   if (search && search.trim()) {
     const term = search.trim();
@@ -993,6 +999,21 @@ export async function getSales(params: ISalesFilterParams) {
 
   if (paymentMethod && paymentMethod !== "ALL") {
     filter["payment.method"] = paymentMethod;
+  }
+
+  if (paymentStatus && paymentStatus !== "ALL") {
+    if (paymentStatus === "PAID") {
+      filter.status = { $ne: "CANCELLED" };
+      filter.outstandingAmount = { $lte: 0.009 };
+    } else if (paymentStatus === "PARTIALLY_PAID") {
+      filter.status = { $ne: "CANCELLED" };
+      filter.outstandingAmount = { $gt: 0.009 };
+      filter.$expr = { $lt: ["$outstandingAmount", "$grandTotal"] };
+    } else if (paymentStatus === "UNPAID") {
+      filter.status = { $ne: "CANCELLED" };
+      filter.outstandingAmount = { $gt: 0.009 };
+      filter.$expr = { $gte: ["$outstandingAmount", "$grandTotal"] };
+    }
   }
 
   if (status && status !== "ALL") {
@@ -1019,7 +1040,9 @@ export async function getSales(params: ISalesFilterParams) {
 
   const skip = (page - 1) * limit;
 
-  const [sales, total] = await Promise.all([
+  const summaryMatch = { ...filter, status: "COMPLETED" };
+
+  const [sales, total, summaryAgg] = await Promise.all([
     Sale.find(filter)
       .sort({ invoiceDate: -1, createdAt: -1 })
       .skip(skip)
@@ -1028,7 +1051,27 @@ export async function getSales(params: ISalesFilterParams) {
       .populate("createdBy", "name username")
       .lean(),
     Sale.countDocuments(filter),
+    Sale.aggregate([
+      { $match: summaryMatch },
+      {
+        $group: {
+          _id: null,
+          totalSales: { $sum: { $ifNull: ["$grandTotal", 0] } },
+          totalBills: { $sum: 1 },
+          outstandingBalance: { $sum: { $ifNull: ["$outstandingAmount", 0] } },
+        },
+      },
+    ]),
   ]);
+
+  const agg = summaryAgg[0] || {
+    totalSales: 0,
+    totalBills: 0,
+    outstandingBalance: 0,
+  };
+  const totalSales = round2(agg.totalSales || 0);
+  const outstandingBalance = round2(agg.outstandingBalance || 0);
+  const amountCollected = Math.max(0, round2(totalSales - outstandingBalance));
 
   return {
     sales,
@@ -1037,6 +1080,12 @@ export async function getSales(params: ISalesFilterParams) {
       limit,
       total,
       pages: Math.ceil(total / limit),
+    },
+    summary: {
+      totalSales,
+      totalBills: agg.totalBills || 0,
+      amountCollected,
+      outstandingBalance,
     },
   };
 }

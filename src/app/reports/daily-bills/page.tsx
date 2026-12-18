@@ -15,13 +15,15 @@ import {
   ExternalLink,
   CheckCircle2,
   XCircle,
-  Wrench,
   Package,
-  Layers,
   User,
   Phone,
   MapPin,
   FileText,
+  TrendingUp,
+  IndianRupee,
+  AlertTriangle,
+  X,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -47,10 +49,14 @@ import {
 import type {
   IDailyBillsReportData,
   IDailyBillRecord,
-  DailyBillType,
 } from "@/services/daily-bills-report.service";
 
-type QuickPeriod = "TODAY" | "YESTERDAY" | "THIS_WEEK" | "THIS_MONTH" | "CUSTOM_DAY";
+type QuickPeriod =
+  | "TODAY"
+  | "YESTERDAY"
+  | "THIS_WEEK"
+  | "THIS_MONTH"
+  | "CUSTOM";
 
 function shiftYmd(ymd: string, deltaDays: number): string {
   const [y, m, d] = ymd.split("-").map(Number);
@@ -58,8 +64,22 @@ function shiftYmd(ymd: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-function formatInr(amount: number | undefined | null): string {
-  return `₹${Number(amount || 0).toLocaleString("en-IN", {
+function round2(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+function roundSum(a: number, b: number): number {
+  return round2((a || 0) + (b || 0));
+}
+
+function formatInr(amount: number | undefined | null, compact = false): string {
+  const num = Number(amount || 0);
+  if (compact) {
+    return `₹${num.toLocaleString("en-IN", {
+      maximumFractionDigits: 0,
+    })}`;
+  }
+  return `₹${num.toLocaleString("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -70,7 +90,6 @@ function formatDateTimeKolkata(iso: string): string {
     timeZone: "Asia/Kolkata",
     day: "2-digit",
     month: "short",
-    year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,
@@ -85,41 +104,36 @@ function csvEscape(value: unknown): string {
   return str;
 }
 
-function BillTypeBadge({ type }: { type: DailyBillType }) {
-  if (type === "EQUIPMENT_RENTAL") {
-    return (
-      <Badge variant="info" size="sm" className="inline-flex items-center gap-1">
-        <Wrench className="h-3 w-3" />
-        Equipment Rental
-      </Badge>
-    );
-  }
-  if (type === "MIXED") {
-    return (
-      <Badge variant="warning" size="sm" className="inline-flex items-center gap-1">
-        <Layers className="h-3 w-3" />
-        Mixed
-      </Badge>
-    );
-  }
-  return (
-    <Badge variant="agri" size="sm" className="inline-flex items-center gap-1">
-      <Package className="h-3 w-3" />
-      Product Sale
-    </Badge>
-  );
-}
-
-function PaymentStatusBadge({ status }: { status: IDailyBillRecord["paymentStatus"] }) {
+function PaymentStatusBadge({
+  status,
+}: {
+  status: IDailyBillRecord["paymentStatus"];
+}) {
   switch (status) {
     case "PAID":
-      return <Badge variant="success" size="sm">Paid</Badge>;
+      return (
+        <Badge variant="success" size="sm">
+          Paid
+        </Badge>
+      );
     case "PARTIAL":
-      return <Badge variant="warning" size="sm">Partial</Badge>;
+      return (
+        <Badge variant="warning" size="sm">
+          Partial
+        </Badge>
+      );
     case "UNPAID":
-      return <Badge variant="danger" size="sm">Unpaid</Badge>;
+      return (
+        <Badge variant="danger" size="sm">
+          Unpaid
+        </Badge>
+      );
     case "CANCELLED":
-      return <Badge variant="neutral" size="sm">Cancelled</Badge>;
+      return (
+        <Badge variant="neutral" size="sm">
+          Cancelled
+        </Badge>
+      );
   }
 }
 
@@ -128,23 +142,30 @@ export default function DailyBillsReportPage() {
   const [period, setPeriod] = React.useState<QuickPeriod>("TODAY");
   const [startDate, setStartDate] = React.useState<string>(todayYmd);
   const [endDate, setEndDate] = React.useState<string>(todayYmd);
+  const [customEditorOpen, setCustomEditorOpen] = React.useState(false);
+  const [draftFrom, setDraftFrom] = React.useState<string>(todayYmd);
+  const [draftTo, setDraftTo] = React.useState<string>(todayYmd);
 
   const [data, setData] = React.useState<IDailyBillsReportData | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [refreshKey, setRefreshKey] = React.useState(0);
 
-  // Filters for bill register & export
+  // Filters for sales bill register
   const [search, setSearch] = React.useState("");
-  const [paymentMethodFilter, setPaymentMethodFilter] = React.useState<string>("ALL");
-  const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
-  const [billTypeFilter, setBillTypeFilter] = React.useState<string>("ALL");
+  const [paymentMethodFilter, setPaymentMethodFilter] =
+    React.useState<string>("ALL");
+  const [paymentStatusFilter, setPaymentStatusFilter] =
+    React.useState<string>("ALL");
 
   // Full Bill Details Popup state
-  const [selectedBill, setSelectedBill] = React.useState<IDailyBillRecord | null>(null);
+  const [selectedBill, setSelectedBill] =
+    React.useState<IDailyBillRecord | null>(null);
   const [billDetail, setBillDetail] = React.useState<any | null>(null);
   const [billDetailLoading, setBillDetailLoading] = React.useState(false);
-  const [billDetailError, setBillDetailError] = React.useState<string | null>(null);
+  const [billDetailError, setBillDetailError] = React.useState<string | null>(
+    null
+  );
 
   React.useEffect(() => {
     let ignore = false;
@@ -156,19 +177,24 @@ export default function DailyBillsReportPage() {
           startDate,
           endDate,
         });
-        const res = await fetch(`/api/reports/daily-bills?${params.toString()}`, {
-          credentials: "same-origin",
-        });
+        const res = await fetch(
+          `/api/reports/daily-bills?${params.toString()}`,
+          {
+            credentials: "same-origin",
+          }
+        );
         const json = await res.json();
         if (!res.ok || !json.success) {
-          throw new Error(json.error || "Failed to load day-wise bills report");
+          throw new Error(json.error || "Failed to load day-wise sales bills");
         }
         if (!ignore) {
           setData(json.data);
         }
       } catch (err) {
         if (!ignore) {
-          setError(err instanceof Error ? err.message : "Failed to load report");
+          setError(
+            err instanceof Error ? err.message : "Failed to load report"
+          );
         }
       } finally {
         if (!ignore) setLoading(false);
@@ -180,13 +206,57 @@ export default function DailyBillsReportPage() {
     };
   }, [startDate, endDate, refreshKey]);
 
-  const filteredBills = React.useMemo(() => {
+  // Strict Scope: Completed PRODUCT sales invoices only (exclude EQUIPMENT_RENTAL & CANCELLED)
+  const productBills = React.useMemo(() => {
     if (!data?.bills) return [];
+    return data.bills.filter(
+      (b) => b.billType === "PRODUCT" && b.status === "COMPLETED"
+    );
+  }, [data]);
+
+  const productSummary = React.useMemo(() => {
+    let totalSales = 0;
+    let amountCollected = 0;
+    let creditCreated = 0;
+    let outstandingDue = 0;
+
+    for (const b of productBills) {
+      totalSales += Number(b.grandTotal || 0);
+      creditCreated += Number(b.creditAmount || 0);
+      outstandingDue += Number(b.outstandingAmount || 0);
+      const actualPaid = Math.max(
+        0,
+        Number(b.grandTotal || 0) -
+          Number(b.outstandingAmount || 0) -
+          Number(b.advanceApplied || 0)
+      );
+      amountCollected += actualPaid;
+    }
+
+    return {
+      totalBills: productBills.length,
+      totalSales: round2(totalSales),
+      amountCollected: round2(amountCollected),
+      creditCreated: round2(creditCreated),
+      outstandingDue: round2(outstandingDue),
+    };
+  }, [productBills]);
+
+  const filteredBills = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.bills.filter((b) => {
-      if (statusFilter !== "ALL" && b.status !== statusFilter) return false;
-      if (billTypeFilter !== "ALL" && b.billType !== billTypeFilter) return false;
-      if (paymentMethodFilter !== "ALL" && b.paymentMethod !== paymentMethodFilter) return false;
+    return productBills.filter((b) => {
+      if (
+        paymentStatusFilter !== "ALL" &&
+        b.paymentStatus !== paymentStatusFilter
+      ) {
+        return false;
+      }
+      if (
+        paymentMethodFilter !== "ALL" &&
+        b.paymentMethod !== paymentMethodFilter
+      ) {
+        return false;
+      }
       if (q) {
         const matchesInvoice = b.invoiceNumber.toLowerCase().includes(q);
         const matchesName = b.customerName.toLowerCase().includes(q);
@@ -195,7 +265,7 @@ export default function DailyBillsReportPage() {
       }
       return true;
     });
-  }, [data, search, statusFilter, billTypeFilter, paymentMethodFilter]);
+  }, [productBills, search, paymentStatusFilter, paymentMethodFilter]);
 
   const isSingleDay = startDate === endDate;
   const selectedLabel = isSingleDay
@@ -204,6 +274,13 @@ export default function DailyBillsReportPage() {
 
   const handleSelectQuickPeriod = (next: QuickPeriod) => {
     setPeriod(next);
+    if (next === "CUSTOM") {
+      setDraftFrom(startDate);
+      setDraftTo(endDate);
+      setCustomEditorOpen((prev) => !prev);
+      return;
+    }
+    setCustomEditorOpen(false);
     if (next === "TODAY") {
       setStartDate(todayYmd);
       setEndDate(todayYmd);
@@ -222,10 +299,22 @@ export default function DailyBillsReportPage() {
     }
   };
 
+  const handleApplyCustom = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draftFrom || !draftTo) return;
+    const from = draftFrom <= draftTo ? draftFrom : draftTo;
+    const to = draftFrom <= draftTo ? draftTo : draftFrom;
+    setPeriod("CUSTOM");
+    setStartDate(from);
+    setEndDate(to);
+    setCustomEditorOpen(false);
+  };
+
   const handlePrevDay = () => {
     const base = startDate || todayYmd;
     const prev = shiftYmd(base, -1);
-    setPeriod("CUSTOM_DAY");
+    setCustomEditorOpen(false);
+    setPeriod("CUSTOM");
     setStartDate(prev);
     setEndDate(prev);
   };
@@ -234,7 +323,8 @@ export default function DailyBillsReportPage() {
     const base = endDate || todayYmd;
     const next = shiftYmd(base, 1);
     if (next > todayYmd) return;
-    setPeriod(next === todayYmd ? "TODAY" : "CUSTOM_DAY");
+    setCustomEditorOpen(false);
+    setPeriod(next === todayYmd ? "TODAY" : "CUSTOM");
     setStartDate(next);
     setEndDate(next);
   };
@@ -245,7 +335,9 @@ export default function DailyBillsReportPage() {
     setBillDetailError(null);
     setBillDetailLoading(true);
     try {
-      const res = await fetch(`/api/sales/${bill._id}`, { credentials: "same-origin" });
+      const res = await fetch(`/api/sales/${bill._id}`, {
+        credentials: "same-origin",
+      });
       const json = await res.json();
       if (!res.ok || !json.success || !json.data?.sale) {
         throw new Error(json.error || "Failed to load complete invoice details");
@@ -253,7 +345,9 @@ export default function DailyBillsReportPage() {
       setBillDetail(json.data.sale);
     } catch (err) {
       setBillDetailError(
-        err instanceof Error ? err.message : "Failed to load complete invoice details"
+        err instanceof Error
+          ? err.message
+          : "Failed to load complete invoice details"
       );
     } finally {
       setBillDetailLoading(false);
@@ -263,81 +357,53 @@ export default function DailyBillsReportPage() {
   const handleExportCsv = () => {
     if (!data) return;
     const rows: string[][] = [];
-    rows.push(["KASI Agri Agencies - Day-wise Bills & End-of-Day Accounting Report"]);
+    rows.push(["KASI Agri Agencies - Day-wise Sales Bills (Product Sales Only)"]);
     rows.push(["Period (Asia/Kolkata)", selectedLabel]);
-    rows.push([
-      "Active Filters",
-      `Status=${statusFilter}, BillType=${billTypeFilter}, Payment=${paymentMethodFilter}, Search=${search || "None"}`,
-    ]);
     rows.push([]);
     rows.push([
       "Invoice Number",
       "Date & Time (IST)",
       "Customer Name",
       "Customer Phone",
-      "Bill Type",
       "Items",
       "Subtotal",
       "Discount",
       "GST",
-      "Grand Total",
-      "Cash Paid",
-      "UPI Paid",
-      "Bank/Cheque Paid",
+      "Bill Amount",
+      "Amount Paid",
       "Advance Applied",
       "Credit Created",
-      "Current Outstanding",
+      "Outstanding Due",
       "Payment Status",
-      "Invoice Status",
     ]);
 
     for (const b of filteredBills) {
+      const paidOnBill = Math.max(0, round2(b.grandTotal - b.outstandingAmount));
       rows.push([
         b.invoiceNumber,
         formatDateTimeKolkata(b.invoiceDate),
         b.customerName,
         b.customerPhone || "",
-        b.billType,
         String(b.itemCount),
         b.subtotal.toFixed(2),
         roundSum(b.totalDiscount, b.invoiceDiscount).toFixed(2),
         b.totalGst.toFixed(2),
         b.grandTotal.toFixed(2),
-        b.cashPaid.toFixed(2),
-        b.upiPaid.toFixed(2),
-        b.bankChequePaid.toFixed(2),
+        paidOnBill.toFixed(2),
         b.advanceApplied.toFixed(2),
         b.creditAmount.toFixed(2),
         b.outstandingAmount.toFixed(2),
         b.paymentStatus,
-        b.status,
       ]);
     }
 
     rows.push([]);
-    rows.push(["End-of-Day Summary (All Transactions in Selected Period)"]);
-    rows.push(["Completed Bills", String(data.summary.completedBillsCount)]);
-    rows.push(["Total Billed Sales Value", data.summary.totalBilledSalesValue.toFixed(2)]);
-    rows.push(["Cancelled Bills Count", String(data.summary.cancelledBillsCount)]);
-    rows.push(["Cancelled Bills Value", data.summary.cancelledBillsValue.toFixed(2)]);
-    rows.push(["Cash Collected", data.summary.cashCollection.toFixed(2)]);
-    rows.push(["UPI Collected", data.summary.upiCollection.toFixed(2)]);
-    rows.push(["Bank / Cheque Collected", data.summary.bankChequeCollection.toFixed(2)]);
-    rows.push(["Total Money Collected", data.summary.totalAmountCollected.toFixed(2)]);
-    rows.push(["Customer Advance Applied (Prior Money)", data.summary.customerAdvanceApplied.toFixed(2)]);
-    rows.push(["Customer Credit Created", data.summary.customerCreditCreated.toFixed(2)]);
-
-    if (data.endOfDay.expenses.available) {
-      rows.push(["Total Expenses", data.endOfDay.expenses.total.toFixed(2)]);
-    }
-    if (data.endOfDay.closingBalances.available && data.endOfDay.closingBalances.closing) {
-      const c = data.endOfDay.closingBalances.closing;
-      rows.push(["Cashbook Closing - Cash", c.cash.toFixed(2)]);
-      rows.push(["Cashbook Closing - UPI", c.upi.toFixed(2)]);
-      rows.push(["Cashbook Closing - Bank", c.bank.toFixed(2)]);
-      rows.push(["Cashbook Closing - Cheque", c.cheque.toFixed(2)]);
-      rows.push(["Cashbook Closing - Total", c.total.toFixed(2)]);
-    }
+    rows.push(["Product Sales Summary"]);
+    rows.push(["Total Bills", String(productSummary.totalBills)]);
+    rows.push(["Total Sales", productSummary.totalSales.toFixed(2)]);
+    rows.push(["Amount Collected", productSummary.amountCollected.toFixed(2)]);
+    rows.push(["Credit Created", productSummary.creditCreated.toFixed(2)]);
+    rows.push(["Outstanding Due", productSummary.outstandingDue.toFixed(2)]);
 
     const csvContent =
       "\uFEFF" + rows.map((r) => r.map(csvEscape).join(",")).join("\r\n");
@@ -345,96 +411,117 @@ export default function DailyBillsReportPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `kasi-daily-bills-${startDate}${endDate !== startDate ? `_to_${endDate}` : ""}.csv`;
+    a.download = `kasi-sales-bills-${startDate}${
+      endDate !== startDate ? `_to_${endDate}` : ""
+    }.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="space-y-4 pb-6 print:pb-0">
-      {/* Header */}
+    <div className="space-y-3.5 pb-4 print:pb-0 min-w-0">
+      {/* 1. Compact Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200 print:border-slate-400">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Day-wise Bills
-          </h1>
-          <span className="text-xs sm:text-sm font-semibold text-[#176B3A] bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
-            {selectedLabel}
-          </span>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+            <Receipt className="h-4 w-4 sm:h-5 sm:w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+                Day-wise Sales Bills
+              </h1>
+              <span className="text-[11px] font-semibold text-[#176B3A] bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">
+                {selectedLabel}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 truncate">
+              View and manage daily product sales
+            </p>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 print:hidden">
+        <div className="flex items-center gap-1.5 sm:gap-2 print:hidden shrink-0">
           <Button
             variant="outline"
             size="sm"
             onClick={() => setRefreshKey((k) => k + 1)}
             disabled={loading}
-            leftIcon={<RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />}
+            className="h-8 sm:h-9 px-2.5 rounded-xl text-xs"
+            title="Refresh"
           >
-            Refresh
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+            />
           </Button>
           <Button
             variant="outline"
             size="sm"
             onClick={handleExportCsv}
             disabled={!data || loading}
-            leftIcon={<FileSpreadsheet className="h-4 w-4 text-[#176B3A]" />}
+            className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl text-xs"
           >
-            Export Excel (CSV)
+            <FileSpreadsheet className="h-3.5 w-3.5 text-[#176B3A] mr-1" />
+            <span>Export Excel</span>
           </Button>
           <Button
             variant="primary"
             size="sm"
             onClick={() => window.print()}
             disabled={!data || loading}
-            leftIcon={<Printer className="h-4 w-4" />}
+            className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl text-xs bg-[#176B3A] hover:bg-[#12552e]"
           >
-            Print Report
+            <Printer className="h-3.5 w-3.5 mr-1" />
+            <span>Print</span>
           </Button>
         </div>
       </div>
 
-      {/* Date Navigation & Quick Filters */}
-      <Card className="p-3 border-slate-200 shadow-xs print:hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+      {/* 2. Date Filters */}
+      <div className="space-y-2 print:hidden">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
           {/* Quick Presets */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
             {(
               [
                 { key: "TODAY", label: "Today" },
                 { key: "YESTERDAY", label: "Yesterday" },
                 { key: "THIS_WEEK", label: "This Week" },
                 { key: "THIS_MONTH", label: "This Month" },
+                { key: "CUSTOM", label: "Custom" },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.key}
                 type="button"
                 onClick={() => handleSelectQuickPeriod(opt.key)}
-                className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors shrink-0 inline-flex items-center gap-1 ${
                   period === opt.key
                     ? "bg-[#176B3A] text-white shadow-2xs"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
                 }`}
               >
-                {opt.label}
+                {opt.key === "CUSTOM" && <Calendar className="h-3 w-3" />}
+                <span>{opt.label}</span>
               </button>
             ))}
           </div>
 
-          {/* Prev / Date Picker / Next */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Prev Day / Date Picker / Next Day */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={handlePrevDay}
-              leftIcon={<ChevronLeft className="h-4 w-4" />}
+              className="h-8 px-2.5 rounded-lg text-xs"
+              title="Previous Day"
             >
-              Prev Day
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline ml-0.5">Prev</span>
             </Button>
 
-            <div className="relative flex items-center">
+            <div className="relative flex items-center flex-1 sm:flex-initial">
               <Calendar className="h-3.5 w-3.5 text-[#176B3A] absolute left-2.5 pointer-events-none" />
               <input
                 type="date"
@@ -444,11 +531,12 @@ export default function DailyBillsReportPage() {
                 onChange={(e) => {
                   const val = e.target.value;
                   if (!val) return;
-                  setPeriod(val === todayYmd ? "TODAY" : "CUSTOM_DAY");
+                  setCustomEditorOpen(false);
+                  setPeriod(val === todayYmd ? "TODAY" : "CUSTOM");
                   setStartDate(val);
                   setEndDate(val);
                 }}
-                className="h-8 pl-8 pr-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                className="w-full sm:w-auto h-8 pl-8 pr-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
               />
             </div>
 
@@ -458,155 +546,229 @@ export default function DailyBillsReportPage() {
               size="sm"
               onClick={handleNextDay}
               disabled={endDate >= todayYmd}
-              rightIcon={<ChevronRight className="h-4 w-4" />}
+              className="h-8 px-2.5 rounded-lg text-xs"
+              title="Next Day"
             >
-              Next Day
+              <span className="hidden sm:inline mr-0.5">Next</span>
+              <ChevronRight className="h-3.5 w-3.5" />
             </Button>
           </div>
         </div>
-      </Card>
+
+        {customEditorOpen && (
+          <Card className="p-3 border border-emerald-200 bg-white rounded-xl shadow-xs">
+            <form
+              onSubmit={handleApplyCustom}
+              className="flex flex-col sm:flex-row sm:items-end gap-2"
+            >
+              <div className="grid grid-cols-2 gap-2 flex-1 sm:max-w-md">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    From Date
+                  </label>
+                  <input
+                    type="date"
+                    max={todayYmd}
+                    value={draftFrom}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftFrom(val);
+                      if (draftTo && val && draftTo < val) setDraftTo(val);
+                    }}
+                    className="w-full h-8 rounded-lg border border-slate-200 px-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    To Date
+                  </label>
+                  <input
+                    type="date"
+                    min={draftFrom || undefined}
+                    max={todayYmd}
+                    value={draftTo}
+                    onChange={(e) => setDraftTo(e.target.value)}
+                    className="w-full h-8 rounded-lg border border-slate-200 px-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="h-8 bg-[#176B3A] hover:bg-[#12552e] text-white text-xs"
+                >
+                  Apply
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCustomEditorOpen(false)}
+                  className="h-8 text-xs"
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          </Card>
+        )}
+      </div>
 
       {error && (
-        <Card className="p-4 border-rose-200 bg-rose-50 text-rose-800 text-sm flex items-center gap-2">
+        <Card className="p-3.5 border-rose-200 bg-rose-50 text-rose-800 text-xs sm:text-sm flex items-center gap-2 rounded-xl">
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>{error}</span>
         </Card>
       )}
 
+      {/* 3. Simplified 5-Card KPI Grid */}
       {loading && !data ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {Array.from({ length: 10 }).map((_, idx) => (
-            <Skeleton key={idx} className="h-24 rounded-xl" />
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          {Array.from({ length: 5 }).map((_, idx) => (
+            <Skeleton
+              key={idx}
+              className={`h-20 rounded-2xl ${
+                idx === 4 ? "col-span-2 sm:col-span-1" : ""
+              }`}
+            />
           ))}
         </div>
       ) : data ? (
         <>
-          {/* 1. Daily Summary Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-            <SummaryCard
-              label="Total Bills"
-              value={String(data.summary.completedBillsCount)}
-              sub="Completed invoices"
-              tone="neutral"
-            />
-            <SummaryCard
-              label="Total Billed Sales"
-              value={formatInr(data.summary.totalBilledSalesValue)}
-              sub="Invoice value (excl. cancelled)"
-              tone="agri"
-            />
-            <SummaryCard
-              label="Total Collected"
-              value={formatInr(data.summary.totalAmountCollected)}
-              sub="Actual money received"
-              tone="emerald"
-            />
-            <SummaryCard
-              label="Cash Collection"
-              value={formatInr(data.summary.cashCollection)}
-              sub="Billing + repayments + adv"
-              tone="neutral"
-            />
-            <SummaryCard
-              label="UPI Collection"
-              value={formatInr(data.summary.upiCollection)}
-              sub="Billing + repayments + adv"
-              tone="neutral"
-            />
-            <SummaryCard
-              label="Bank / Cheque"
-              value={formatInr(data.summary.bankChequeCollection)}
-              sub="Customer payments"
-              tone="neutral"
-            />
-            <SummaryCard
-              label="Credit Created"
-              value={formatInr(data.summary.customerCreditCreated)}
-              sub="Billed on credit"
-              tone="amber"
-            />
-            <SummaryCard
-              label="Advance Applied"
-              value={formatInr(data.summary.customerAdvanceApplied)}
-              sub="Prior advance used (not cash)"
-              tone="sky"
-            />
-            <SummaryCard
-              label="Outstanding Due"
-              value={formatInr(data.summary.outstandingAmount)}
-              sub="Unpaid on day's bills"
-              tone="amber"
-            />
-            <SummaryCard
-              label="Cancelled Bills"
-              value={`${data.summary.cancelledBillsCount} (${formatInr(data.summary.cancelledBillsValue)})`}
-              sub="Excluded from sales totals"
-              tone="rose"
-            />
+            <Card className="p-2.5 sm:p-3 border-slate-200 bg-white rounded-2xl shadow-2xs flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                  Total Bills
+                </p>
+                <p className="text-lg sm:text-xl font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  {productSummary.totalBills}
+                </p>
+              </div>
+              <div className="w-7 h-7 rounded-lg bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+                <Receipt className="w-3.5 h-3.5" />
+              </div>
+            </Card>
+
+            <Card className="p-2.5 sm:p-3 border-emerald-200/80 bg-white rounded-2xl shadow-2xs flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                  Total Sales
+                </p>
+                <p className="text-base sm:text-lg font-extrabold text-slate-900 tabular-nums mt-0.5 truncate">
+                  {formatInr(productSummary.totalSales, true)}
+                </p>
+              </div>
+              <div className="w-7 h-7 rounded-lg bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+                <TrendingUp className="w-3.5 h-3.5" />
+              </div>
+            </Card>
+
+            <Card className="p-2.5 sm:p-3 border-emerald-200/80 bg-white rounded-2xl shadow-2xs flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                  Amount Collected
+                </p>
+                <p className="text-base sm:text-lg font-extrabold text-[#176B3A] tabular-nums mt-0.5 truncate">
+                  {formatInr(productSummary.amountCollected, true)}
+                </p>
+              </div>
+              <div className="w-7 h-7 rounded-lg bg-emerald-50 text-[#2E9D59] flex items-center justify-center shrink-0">
+                <IndianRupee className="w-3.5 h-3.5" />
+              </div>
+            </Card>
+
+            <Card className="p-2.5 sm:p-3 border-amber-200/80 bg-white rounded-2xl shadow-2xs flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                  Credit Created
+                </p>
+                <p className="text-base sm:text-lg font-extrabold text-amber-700 tabular-nums mt-0.5 truncate">
+                  {formatInr(productSummary.creditCreated, true)}
+                </p>
+              </div>
+              <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <FileText className="w-3.5 h-3.5" />
+              </div>
+            </Card>
+
+            <Card className="p-2.5 sm:p-3 border-amber-200/80 bg-white rounded-2xl shadow-2xs flex items-center justify-between gap-2 col-span-2 sm:col-span-1">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+                  Outstanding Due
+                </p>
+                <p className="text-base sm:text-lg font-extrabold text-amber-700 tabular-nums mt-0.5 truncate">
+                  {formatInr(productSummary.outstandingDue, true)}
+                </p>
+              </div>
+              <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-3.5 h-3.5" />
+              </div>
+            </Card>
           </div>
 
-          {/* 2. Detailed Bill Register */}
-          <Card className="border-slate-200 shadow-xs">
-            <CardHeader className="p-4 border-b border-slate-100 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="text-base font-bold text-slate-900">
-                    Detailed Bill Register
-                  </CardTitle>
-                  <p className="text-xs text-slate-500">
-                    Showing {filteredBills.length} of {data.bills.length} bills for {selectedLabel}. Click any bill to view full invoice details.
-                  </p>
-                </div>
+          {/* 4. Detailed Sales Bill Register */}
+          <Card className="border-slate-200 bg-white rounded-2xl shadow-2xs overflow-hidden">
+            <CardHeader className="p-3 sm:p-4 border-b border-slate-100 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm sm:text-base font-bold text-slate-900">
+                  Sales Bill Register ({filteredBills.length})
+                </CardTitle>
+                <span className="text-[11px] text-slate-500 hidden sm:inline">
+                  Click any bill for full invoice details
+                </span>
               </div>
 
-              {/* Bill Filters */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 print:hidden">
-                <div className="relative">
-                  <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              {/* Compact Register Filters */}
+              <div className="flex flex-col sm:flex-row gap-2 print:hidden">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#176B3A] pointer-events-none" />
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Invoice #, customer name or phone..."
-                    className="pl-9 h-9 text-xs sm:text-sm"
+                    placeholder="Search invoice #, customer or phone..."
+                    className="pl-9 pr-8 h-9 text-xs rounded-xl border-slate-200"
                   />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
 
-                <select
-                  aria-label="Filter by bill type"
-                  value={billTypeFilter}
-                  onChange={(e) => setBillTypeFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
-                >
-                  <option value="ALL">All Bill Types</option>
-                  <option value="PRODUCT">Product Sale</option>
-                  <option value="EQUIPMENT_RENTAL">Equipment Rental</option>
-                  <option value="MIXED">Mixed</option>
-                </select>
+                <div className="grid grid-cols-2 sm:flex gap-2 shrink-0">
+                  <select
+                    aria-label="Filter by payment method"
+                    value={paymentMethodFilter}
+                    onChange={(e) => setPaymentMethodFilter(e.target.value)}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                  >
+                    <option value="ALL">Method: All</option>
+                    <option value="CASH">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="CREDIT">Credit</option>
+                    <option value="SPLIT">Split</option>
+                    <option value="ADVANCE">Advance</option>
+                  </select>
 
-                <select
-                  aria-label="Filter by payment method"
-                  value={paymentMethodFilter}
-                  onChange={(e) => setPaymentMethodFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
-                >
-                  <option value="ALL">All Payment Methods</option>
-                  <option value="CASH">Cash</option>
-                  <option value="UPI">UPI</option>
-                  <option value="CREDIT">Credit</option>
-                  <option value="SPLIT">Split</option>
-                  <option value="ADVANCE">Advance</option>
-                </select>
-
-                <select
-                  aria-label="Filter by invoice status"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
-                >
-                  <option value="ALL">All Statuses</option>
-                  <option value="COMPLETED">Completed Only</option>
-                  <option value="CANCELLED">Cancelled Only</option>
-                </select>
+                  <select
+                    aria-label="Filter by payment status"
+                    value={paymentStatusFilter}
+                    onChange={(e) => setPaymentStatusFilter(e.target.value)}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+                  >
+                    <option value="ALL">Status: All</option>
+                    <option value="PAID">Paid</option>
+                    <option value="PARTIAL">Partial</option>
+                    <option value="UNPAID">Unpaid</option>
+                  </select>
+                </div>
               </div>
             </CardHeader>
 
@@ -615,64 +777,55 @@ export default function DailyBillsReportPage() {
                 <div className="p-6">
                   <EmptyState
                     icon={<Receipt className="h-6 w-6" />}
-                    title="No bills found"
+                    title="No product sales bills found"
                     description={
-                      data.bills.length === 0
-                        ? `No bills were recorded for ${selectedLabel}.`
+                      productBills.length === 0
+                        ? `No completed product sales were recorded for ${selectedLabel}.`
                         : "No bills match your current search or filter criteria."
                     }
                   />
                 </div>
               ) : (
                 <>
-                  {/* Desktop Table */}
-                  <div className="hidden lg:block overflow-x-auto">
+                  {/* Tablet & Desktop Table (md+) */}
+                  <div className="hidden md:block overflow-x-auto">
                     <Table>
                       <TableHeader>
-                        <TableRow className="bg-slate-50/90 text-[11px]">
-                          <TableHead>Invoice # / Time</TableHead>
+                        <TableRow className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+                          <TableHead>Invoice #</TableHead>
                           <TableHead>Customer</TableHead>
-                          <TableHead>Bill Type</TableHead>
-                          <TableHead className="text-right">Items</TableHead>
-                          <TableHead className="text-right">Subtotal / Disc / GST</TableHead>
-                          <TableHead className="text-right">Grand Total</TableHead>
-                          <TableHead className="text-right">Cash / UPI</TableHead>
-                          <TableHead className="text-right">Adv. Applied</TableHead>
-                          <TableHead className="text-right">Credit / Due</TableHead>
-                          <TableHead>Status</TableHead>
+                          <TableHead>Date &amp; Time</TableHead>
+                          <TableHead className="text-right">Bill Amount</TableHead>
+                          <TableHead className="text-right">Amount Paid</TableHead>
+                          <TableHead className="text-right">Outstanding</TableHead>
+                          <TableHead className="text-right">Status</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {filteredBills.map((bill) => {
-                          const discTotal = roundSum(bill.totalDiscount, bill.invoiceDiscount);
+                          const paidOnBill = Math.max(
+                            0,
+                            round2(bill.grandTotal - bill.outstandingAmount)
+                          );
                           return (
                             <TableRow
                               key={bill._id}
                               role="button"
                               tabIndex={0}
+                              onClick={() => openBillPopup(bill)}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ") {
                                   e.preventDefault();
                                   openBillPopup(bill);
                                 }
                               }}
-                              className={`cursor-pointer transition-colors ${
-                                bill.status === "CANCELLED"
-                                  ? "bg-rose-50/30 hover:bg-rose-50/60"
-                                  : "hover:bg-emerald-50/40"
-                              }`}
-                              onClick={() => openBillPopup(bill)}
+                              className="cursor-pointer hover:bg-emerald-50/40 transition-colors"
                             >
-                              <TableCell>
-                                <div className="font-semibold text-[#176B3A]">
-                                  {bill.invoiceNumber}
-                                </div>
-                                <div className="text-[11px] text-slate-500">
-                                  {formatDateTimeKolkata(bill.invoiceDate)}
-                                </div>
+                              <TableCell className="font-bold text-[#176B3A] text-xs whitespace-nowrap">
+                                {bill.invoiceNumber}
                               </TableCell>
                               <TableCell>
-                                <div className="font-medium text-slate-900">
+                                <div className="font-semibold text-xs text-slate-900">
                                   {bill.customerName}
                                 </div>
                                 {bill.customerPhone && (
@@ -681,49 +834,28 @@ export default function DailyBillsReportPage() {
                                   </div>
                                 )}
                               </TableCell>
-                              <TableCell>
-                                <BillTypeBadge type={bill.billType} />
+                              <TableCell className="text-xs text-slate-600 whitespace-nowrap">
+                                {formatDateTimeKolkata(bill.invoiceDate)}
                               </TableCell>
-                              <TableCell className="text-right text-xs font-medium">
-                                {bill.itemCount}
-                              </TableCell>
-                              <TableCell className="text-right text-[11px] text-slate-600">
-                                <div>Sub: {formatInr(bill.subtotal)}</div>
-                                <div>
-                                  Disc: {formatInr(discTotal)} • GST: {formatInr(bill.totalGst)}
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-right font-bold text-slate-900">
+                              <TableCell className="text-right font-bold text-xs text-slate-900 tabular-nums whitespace-nowrap">
                                 {formatInr(bill.grandTotal)}
                               </TableCell>
-                              <TableCell className="text-right text-xs">
-                                <div className="text-slate-800">
-                                  C: {formatInr(bill.cashPaid)}
-                                </div>
-                                <div className="text-slate-600">
-                                  U: {formatInr(bill.upiPaid)}
-                                </div>
+                              <TableCell className="text-right font-semibold text-xs text-[#176B3A] tabular-nums whitespace-nowrap">
+                                {formatInr(paidOnBill)}
                               </TableCell>
-                              <TableCell className="text-right text-xs font-medium text-sky-700">
-                                {formatInr(bill.advanceApplied)}
+                              <TableCell className="text-right font-bold text-xs tabular-nums whitespace-nowrap">
+                                <span
+                                  className={
+                                    bill.outstandingAmount > 0
+                                      ? "text-amber-700"
+                                      : "text-slate-700"
+                                  }
+                                >
+                                  {formatInr(bill.outstandingAmount)}
+                                </span>
                               </TableCell>
-                              <TableCell className="text-right text-xs">
-                                <div className="text-slate-700">
-                                  Cr: {formatInr(bill.creditAmount)}
-                                </div>
-                                <div className="font-semibold text-amber-700">
-                                  Due: {formatInr(bill.outstandingAmount)}
-                                </div>
-                              </TableCell>
-                              <TableCell>
-                                <div className="flex flex-col gap-1 items-start">
-                                  <PaymentStatusBadge status={bill.paymentStatus} />
-                                  {bill.status === "CANCELLED" ? (
-                                    <Badge variant="danger" size="sm">Cancelled</Badge>
-                                  ) : (
-                                    <Badge variant="neutral" size="sm">Completed</Badge>
-                                  )}
-                                </div>
+                              <TableCell className="text-right">
+                                <PaymentStatusBadge status={bill.paymentStatus} />
                               </TableCell>
                             </TableRow>
                           );
@@ -732,90 +864,82 @@ export default function DailyBillsReportPage() {
                     </Table>
                   </div>
 
-                  {/* Mobile & Tablet Cards */}
-                  <div className="lg:hidden divide-y divide-slate-100">
-                    {filteredBills.map((bill) => (
-                      <div
-                        key={bill._id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => openBillPopup(bill)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            openBillPopup(bill);
-                          }
-                        }}
-                        className={`p-3.5 space-y-2.5 cursor-pointer transition-colors ${
-                          bill.status === "CANCELLED"
-                            ? "bg-rose-50/20 hover:bg-rose-50/40"
-                            : "hover:bg-emerald-50/30"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-sm text-[#176B3A]">
-                                {bill.invoiceNumber}
+                  {/* Mobile Invoice Cards (< md) */}
+                  <div className="md:hidden divide-y divide-slate-100">
+                    {filteredBills.map((bill) => {
+                      const paidOnBill = Math.max(
+                        0,
+                        round2(bill.grandTotal - bill.outstandingAmount)
+                      );
+                      return (
+                        <div
+                          key={bill._id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openBillPopup(bill)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openBillPopup(bill);
+                            }
+                          }}
+                          className="p-3 space-y-2 cursor-pointer active:bg-emerald-50/40 transition-colors"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-xs text-[#176B3A]">
+                                  {bill.invoiceNumber}
+                                </span>
+                                <span className="text-[11px] text-slate-400">
+                                  {formatDateTimeKolkata(bill.invoiceDate)}
+                                </span>
+                              </div>
+                              <p className="text-xs font-semibold text-slate-900 truncate mt-0.5">
+                                {bill.customerName}
+                                {bill.customerPhone
+                                  ? ` • ${bill.customerPhone}`
+                                  : ""}
+                              </p>
+                            </div>
+                            <PaymentStatusBadge status={bill.paymentStatus} />
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#F7F9F6] border border-slate-200/70 p-2 text-xs">
+                            <div>
+                              <span className="text-[10px] text-slate-500 block">
+                                Bill Amount
                               </span>
-                              <BillTypeBadge type={bill.billType} />
+                              <span className="font-bold text-slate-900 tabular-nums">
+                                {formatInr(bill.grandTotal, true)}
+                              </span>
                             </div>
-                            <p className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
-                              {bill.customerName}
-                              {bill.customerPhone ? ` • ${bill.customerPhone}` : ""}
-                            </p>
-                            <p className="text-[11px] text-slate-500">
-                              {formatDateTimeKolkata(bill.invoiceDate)} • {bill.itemCount} item(s)
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="text-sm font-bold text-slate-900">
-                              {formatInr(bill.grandTotal)}
-                            </p>
-                            <div className="mt-1 flex justify-end gap-1">
-                              <PaymentStatusBadge status={bill.paymentStatus} />
-                              {bill.status === "CANCELLED" && (
-                                <Badge variant="danger" size="sm">Cancelled</Badge>
-                              )}
+                            <div>
+                              <span className="text-[10px] text-slate-500 block">
+                                Paid
+                              </span>
+                              <span className="font-bold text-[#176B3A] tabular-nums">
+                                {formatInr(paidOnBill, true)}
+                              </span>
+                            </div>
+                            <div className="text-right">
+                              <span className="text-[10px] text-slate-500 block">
+                                Outstanding
+                              </span>
+                              <span
+                                className={`font-bold tabular-nums ${
+                                  bill.outstandingAmount > 0
+                                    ? "text-amber-700"
+                                    : "text-slate-700"
+                                }`}
+                              >
+                                {formatInr(bill.outstandingAmount, true)}
+                              </span>
                             </div>
                           </div>
                         </div>
-
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
-                          <div>
-                            <span className="text-slate-400 block text-[10px]">Cash / UPI</span>
-                            <span className="font-medium text-slate-800">
-                              {formatInr(bill.cashPaid)} / {formatInr(bill.upiPaid)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-slate-400 block text-[10px]">Advance Used</span>
-                            <span className="font-medium text-sky-700">
-                              {formatInr(bill.advanceApplied)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-slate-400 block text-[10px]">Credit Created</span>
-                            <span className="font-medium text-slate-800">
-                              {formatInr(bill.creditAmount)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-slate-400 block text-[10px]">Outstanding Due</span>
-                            <span className="font-bold text-amber-700">
-                              {formatInr(bill.outstandingAmount)}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between pt-0.5 text-xs">
-                          <span className="font-semibold text-[#176B3A]">
-                            Tap to view full invoice details
-                          </span>
-                          <span className="text-slate-400">#{bill.invoiceNumber}</span>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </>
               )}
@@ -835,7 +959,7 @@ export default function DailyBillsReportPage() {
           }
         }}
         maxWidth="xl"
-        className="max-sm:h-[94dvh] max-sm:max-h-[94dvh] max-sm:p-4"
+        className="max-sm:h-[90dvh] max-sm:max-h-[90dvh] max-sm:p-4"
         title={
           selectedBill ? (
             <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -846,22 +970,13 @@ export default function DailyBillsReportPage() {
               <span className="font-bold text-slate-900">
                 Invoice {selectedBill.invoiceNumber}
               </span>
-              <div className="flex items-center gap-1.5">
-                {selectedBill.status === "CANCELLED" ? (
-                  <Badge variant="danger" size="sm">Cancelled</Badge>
-                ) : (
-                  <Badge variant="success" size="sm">Completed</Badge>
-                )}
-                <PaymentStatusBadge status={selectedBill.paymentStatus} />
-              </div>
+              <PaymentStatusBadge status={selectedBill.paymentStatus} />
             </div>
           ) : undefined
         }
         description={
           selectedBill
-            ? `${formatDateTimeKolkata(selectedBill.invoiceDate)} (IST)${
-                selectedBill.rentalNumber ? ` • Rental #${selectedBill.rentalNumber}` : ""
-              }`
+            ? `${formatDateTimeKolkata(selectedBill.invoiceDate)} (IST)`
             : undefined
         }
         footer={
@@ -879,7 +994,7 @@ export default function DailyBillsReportPage() {
               >
                 Close
               </Button>
-              <Link href={`/sales/${selectedBill._id}`}>
+              <Link href={`/billing/${selectedBill._id}`}>
                 <Button
                   type="button"
                   variant="primary"
@@ -906,41 +1021,6 @@ export default function DailyBillsReportPage() {
   );
 }
 
-function roundSum(a: number, b: number): number {
-  return Math.round(((a || 0) + (b || 0) + Number.EPSILON) * 100) / 100;
-}
-
-function SummaryCard({
-  label,
-  value,
-  sub,
-  tone,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-  tone: "agri" | "emerald" | "amber" | "sky" | "rose" | "neutral";
-}) {
-  const toneClasses = {
-    agri: "border-emerald-200 bg-emerald-50/40 text-[#176B3A]",
-    emerald: "border-emerald-200 bg-white text-emerald-700",
-    amber: "border-amber-200 bg-amber-50/30 text-amber-700",
-    sky: "border-sky-200 bg-sky-50/30 text-sky-700",
-    rose: "border-rose-200 bg-rose-50/30 text-rose-700",
-    neutral: "border-slate-200 bg-white text-slate-900",
-  }[tone];
-
-  return (
-    <Card className={`p-3 border shadow-2xs ${toneClasses}`}>
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 truncate">
-        {label}
-      </p>
-      <p className="text-base sm:text-lg font-bold mt-1 truncate">{value}</p>
-      <p className="text-[11px] text-slate-500 mt-0.5 truncate">{sub}</p>
-    </Card>
-  );
-}
-
 function Row({
   label,
   value,
@@ -954,7 +1034,9 @@ function Row({
 }) {
   return (
     <div className="flex items-center justify-between gap-2">
-      <span className={muted ? "text-slate-400" : "text-slate-600"}>{label}</span>
+      <span className={muted ? "text-slate-400" : "text-slate-600"}>
+        {label}
+      </span>
       <span
         className={
           bold
@@ -999,14 +1081,22 @@ function BillInvoicePopupBody({
     summaryBill.customerVillage;
 
   const subtotal = Number(sale?.subtotal ?? summaryBill.subtotal ?? 0);
-  const itemDiscounts = Number(sale?.totalDiscount ?? summaryBill.totalDiscount ?? 0);
-  const invoiceDiscount = Number(sale?.invoiceDiscount ?? summaryBill.invoiceDiscount ?? 0);
+  const itemDiscounts = Number(
+    sale?.totalDiscount ?? summaryBill.totalDiscount ?? 0
+  );
+  const invoiceDiscount = Number(
+    sale?.invoiceDiscount ?? summaryBill.invoiceDiscount ?? 0
+  );
   const totalGst = Number(sale?.totalGst ?? summaryBill.totalGst ?? 0);
   const roundOff = Number(sale?.roundOff ?? summaryBill.roundOff ?? 0);
   const grandTotal = Number(sale?.grandTotal ?? summaryBill.grandTotal ?? 0);
 
-  const cashAmount = Number(sale?.payment?.cashAmount ?? summaryBill.cashPaid ?? 0);
-  const upiAmount = Number(sale?.payment?.upiAmount ?? summaryBill.upiPaid ?? 0);
+  const cashAmount = Number(
+    sale?.payment?.cashAmount ?? summaryBill.cashPaid ?? 0
+  );
+  const upiAmount = Number(
+    sale?.payment?.upiAmount ?? summaryBill.upiPaid ?? 0
+  );
   const upiReference = sale?.payment?.upiReference || summaryBill.upiReference;
   const advanceApplied = Number(
     sale?.payment?.advanceApplied ?? summaryBill.advanceApplied ?? 0
@@ -1030,10 +1120,6 @@ function BillInvoicePopupBody({
     .reduce((s, a) => s + a.allocatedAmount, 0);
 
   const createdByName = sale?.createdBy?.name || sale?.createdBy?.username;
-  const cancelledByName = sale?.cancelledBy?.name || sale?.cancelledBy?.username;
-  const cancelledAt = sale?.cancelledAt || summaryBill.cancelledAt;
-  const cancellationReason =
-    sale?.cancellationReason || summaryBill.cancellationReason;
   const notes = sale?.notes || summaryBill.notes;
   const advanceSources: Array<{
     paymentNumber: string;
@@ -1056,29 +1142,20 @@ function BillInvoicePopupBody({
         </div>
       )}
 
-      {/* Cancellation Banner */}
-      {summaryBill.status === "CANCELLED" && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-start gap-2">
-          <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-semibold">
-              Cancelled {cancelledAt ? `on ${formatDateTimeKolkata(cancelledAt)}` : ""}
-              {cancelledByName ? ` by ${cancelledByName}` : ""}
-            </p>
-            {cancellationReason && (
-              <p className="mt-0.5">Reason: {cancellationReason}</p>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Customer Details */}
       <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
             Customer Details
           </h4>
-          <BillTypeBadge type={summaryBill.billType} />
+          <Badge
+            variant="agri"
+            size="sm"
+            className="inline-flex items-center gap-1"
+          >
+            <Package className="h-3 w-3" />
+            Product Sale
+          </Badge>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
           <div className="flex items-center gap-1.5 text-slate-800 font-semibold">
@@ -1102,23 +1179,26 @@ function BillInvoicePopupBody({
 
       {/* Item Details */}
       <div className="rounded-xl border border-slate-200 overflow-hidden">
-        <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 flex items-center justify-between">
+        <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200">
           <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
             Item Details ({items.length})
           </h4>
         </div>
 
-        {/* Desktop / Tablet Item Table */}
         <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-white text-slate-500">
-                <th className="py-2 px-3 text-left font-semibold">Product / Equipment</th>
-                <th className="py-2 px-2 text-right font-semibold">Qty & Unit</th>
+                <th className="py-2 px-3 text-left font-semibold">Product</th>
+                <th className="py-2 px-2 text-right font-semibold">
+                  Qty &amp; Unit
+                </th>
                 <th className="py-2 px-2 text-right font-semibold">Rate</th>
                 <th className="py-2 px-2 text-right font-semibold">Discount</th>
                 <th className="py-2 px-2 text-right font-semibold">GST</th>
-                <th className="py-2 px-3 text-right font-semibold">Line Total</th>
+                <th className="py-2 px-3 text-right font-semibold">
+                  Line Total
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
@@ -1126,29 +1206,13 @@ function BillInvoicePopupBody({
                 const name = item.productSnapshot?.name || item.name || "Item";
                 const brand = item.productSnapshot?.brand || item.brand;
                 const sku = item.productSnapshot?.sku || item.sku;
-                const isRental = item.itemType === "RENTAL_SERVICE";
-                const rentalDays = item.rentalDetails?.rentalDays ?? item.rentalDays;
-                const dailyRate = item.rentalDetails?.dailyRate ?? item.dailyRate;
-                const returnDate = item.rentalDetails?.returnDate;
-
                 return (
                   <tr key={idx}>
                     <td className="py-2 px-3">
                       <div className="font-semibold text-slate-900">{name}</div>
                       <div className="text-[11px] text-slate-500">
-                        {isRental ? (
-                          <>
-                            Equipment Rental
-                            {rentalDays ? ` • ${rentalDays} day(s)` : ""}
-                            {dailyRate !== undefined ? ` @ ${formatInr(dailyRate)}/day` : ""}
-                            {returnDate ? ` • Returned ${formatDDMMYYYY(new Date(returnDate).toISOString().slice(0, 10))}` : ""}
-                          </>
-                        ) : (
-                          <>
-                            {brand ? `${brand} • ` : ""}
-                            {sku ? `SKU: ${sku}` : ""}
-                          </>
-                        )}
+                        {brand ? `${brand} • ` : ""}
+                        {sku ? `SKU: ${sku}` : ""}
                       </div>
                     </td>
                     <td className="py-2 px-2 text-right whitespace-nowrap">
@@ -1173,28 +1237,17 @@ function BillInvoicePopupBody({
           </table>
         </div>
 
-        {/* Mobile Item Cards (no horizontal scroll) */}
         <div className="sm:hidden divide-y divide-slate-100 bg-white">
           {items.map((item, idx) => {
             const name = item.productSnapshot?.name || item.name || "Item";
             const brand = item.productSnapshot?.brand || item.brand;
-            const isRental = item.itemType === "RENTAL_SERVICE";
-            const rentalDays = item.rentalDetails?.rentalDays ?? item.rentalDays;
-            const dailyRate = item.rentalDetails?.dailyRate ?? item.dailyRate;
-            const returnDate = item.rentalDetails?.returnDate;
-
             return (
               <div key={idx} className="p-3 space-y-1.5 text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="font-semibold text-slate-900">{name}</p>
-                    {brand && <p className="text-[11px] text-slate-500">{brand}</p>}
-                    {isRental && (
-                      <p className="text-[11px] text-sky-700">
-                        {rentalDays ? `${rentalDays} day(s)` : "Rental"}
-                        {dailyRate !== undefined ? ` @ ${formatInr(dailyRate)}/day` : ""}
-                        {returnDate ? ` • Ret: ${formatDDMMYYYY(new Date(returnDate).toISOString().slice(0, 10))}` : ""}
-                      </p>
+                    {brand && (
+                      <p className="text-[11px] text-slate-500">{brand}</p>
                     )}
                   </div>
                   <span className="font-bold text-slate-900 shrink-0">
@@ -1202,10 +1255,14 @@ function BillInvoicePopupBody({
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
-                  <span>Qty: {item.quantity} {item.unit}</span>
+                  <span>
+                    Qty: {item.quantity} {item.unit}
+                  </span>
                   <span>Rate: {formatInr(item.unitSellingPrice)}</span>
                   <span>Disc: {formatInr(item.discountAmount)}</span>
-                  <span>GST: {formatInr(item.gstAmount)} ({item.gstRate}%)</span>
+                  <span>
+                    GST: {formatInr(item.gstAmount)} ({item.gstRate}%)
+                  </span>
                 </div>
               </div>
             );
@@ -1215,22 +1272,25 @@ function BillInvoicePopupBody({
 
       {/* Bill Calculation & Payment Details */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-        {/* Calculation */}
         <div className="rounded-xl border border-slate-200 p-3.5 space-y-1.5 bg-white">
           <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
             Bill Calculation
           </h4>
           <Row label="Subtotal" value={formatInr(subtotal)} />
           <Row label="Item Discounts" value={`- ${formatInr(itemDiscounts)}`} />
-          <Row label="Invoice Discount" value={`- ${formatInr(invoiceDiscount)}`} />
+          <Row
+            label="Invoice Discount"
+            value={`- ${formatInr(invoiceDiscount)}`}
+          />
           <Row label="GST" value={formatInr(totalGst)} />
-          {roundOff !== 0 && <Row label="Round Off" value={formatInr(roundOff)} />}
+          {roundOff !== 0 && (
+            <Row label="Round Off" value={formatInr(roundOff)} />
+          )}
           <div className="pt-2 mt-2 border-t border-slate-200">
             <Row label="Grand Total" value={formatInr(grandTotal)} bold />
           </div>
         </div>
 
-        {/* Payment Details */}
         <div className="rounded-xl border border-slate-200 p-3.5 space-y-1.5 bg-white">
           <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
             Payment Details ({paymentMethod})
@@ -1241,18 +1301,31 @@ function BillInvoicePopupBody({
             value={formatInr(upiAmount)}
           />
           {bankAllocTotal > 0 && (
-            <Row label="Bank Transfer (Allocated)" value={formatInr(bankAllocTotal)} />
+            <Row
+              label="Bank Transfer (Allocated)"
+              value={formatInr(bankAllocTotal)}
+            />
           )}
           {chequeAllocTotal > 0 && (
-            <Row label="Cheque (Allocated)" value={formatInr(chequeAllocTotal)} />
+            <Row
+              label="Cheque (Allocated)"
+              value={formatInr(chequeAllocTotal)}
+            />
           )}
-          <Row label="Customer Advance Applied" value={formatInr(advanceApplied)} />
+          <Row
+            label="Customer Advance Applied"
+            value={formatInr(advanceApplied)}
+          />
           <Row label="Credit Amount" value={formatInr(creditAmount)} />
           <div className="pt-2 mt-2 border-t border-slate-200 space-y-1">
             <Row label="Total Paid at Billing" value={formatInr(totalPaid)} bold />
             <div className="flex items-center justify-between">
-              <span className="text-slate-600 font-medium">Outstanding Balance</span>
-              <span className="font-bold text-amber-700">{formatInr(outstandingAmount)}</span>
+              <span className="text-slate-600 font-medium">
+                Outstanding Balance
+              </span>
+              <span className="font-bold text-amber-700">
+                {formatInr(outstandingAmount)}
+              </span>
             </div>
           </div>
         </div>
@@ -1261,13 +1334,14 @@ function BillInvoicePopupBody({
       {/* Additional Details & Linked References */}
       <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-2.5 text-xs">
         <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-          Additional Details & References
+          Additional Details &amp; References
         </h4>
 
         <div className="flex flex-wrap gap-x-6 gap-y-1 text-slate-600">
           {createdByName && (
             <span>
-              Created by: <strong className="text-slate-900">{createdByName}</strong>
+              Created by:{" "}
+              <strong className="text-slate-900">{createdByName}</strong>
             </span>
           )}
           {summaryBill.customerId && (
@@ -1289,7 +1363,9 @@ function BillInvoicePopupBody({
 
         {advanceSources.length > 0 && (
           <div>
-            <p className="font-semibold text-slate-700 mb-1">Advance Sources Applied</p>
+            <p className="font-semibold text-slate-700 mb-1">
+              Advance Sources Applied
+            </p>
             <ul className="space-y-0.5 text-slate-600">
               {advanceSources.map((src, i) => (
                 <li key={i} className="flex items-center justify-between">
@@ -1308,11 +1384,16 @@ function BillInvoicePopupBody({
             Linked Customer Payment Allocations
           </p>
           {summaryBill.allocations.length === 0 ? (
-            <p className="text-slate-400">No subsequent customer payment allocations linked.</p>
+            <p className="text-slate-400">
+              No subsequent customer payment allocations linked.
+            </p>
           ) : (
             <ul className="space-y-1">
               {summaryBill.allocations.map((alloc, i) => (
-                <li key={i} className="flex items-center justify-between text-slate-600">
+                <li
+                  key={i}
+                  className="flex items-center justify-between text-slate-600"
+                >
                   <span className="inline-flex items-center gap-1">
                     <CheckCircle2 className="h-3 w-3 text-emerald-600" />
                     {alloc.paymentNumber} ({alloc.paymentMethod} •{" "}
@@ -1330,4 +1411,3 @@ function BillInvoicePopupBody({
     </div>
   );
 }
-

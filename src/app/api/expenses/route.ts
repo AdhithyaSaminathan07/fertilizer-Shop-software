@@ -25,6 +25,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const startDate = searchParams.get("startDate") || undefined;
   const endDate = searchParams.get("endDate") || undefined;
   const createdById = searchParams.get("createdById") || undefined;
+  const sortBy = searchParams.get("sortBy") || undefined;
   const page = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : 1;
   const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : 20;
 
@@ -36,6 +37,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     startDate,
     endDate,
     createdById,
+    sortBy,
     page,
     limit,
   });

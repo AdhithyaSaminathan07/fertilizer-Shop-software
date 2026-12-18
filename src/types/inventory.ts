@@ -162,6 +162,7 @@ export interface IInventoryValuation {
     unit: string;
     totalQuantity: number;
     productCount: number;
+    valuation?: number;
   }>;
   byCategory: Array<{
     categoryId: string;

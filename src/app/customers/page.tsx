@@ -16,6 +16,10 @@ import {
   ChevronRight,
   RefreshCw,
   Wallet,
+  ShoppingBag,
+  CheckCircle2,
+  AlertTriangle,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,11 +44,11 @@ interface CustomersSummary {
   customersWithCredit: number;
 }
 
-function formatCurrency(val: number): string {
+function formatCurrency(val: number, compact = false): string {
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    maximumFractionDigits: 2,
+    maximumFractionDigits: compact ? 0 : 2,
   }).format(val || 0);
 }
 
@@ -148,161 +152,203 @@ export default function CustomersDirectoryPage() {
   };
 
   return (
-    <div className="space-y-5 pb-10 min-w-0">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
-            <Users className="h-6 w-6 text-[#176B3A]" />
-            Customers
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            View customer profiles, purchases, equipment rentals, and outstanding balances.
-          </p>
+    <div className="space-y-3.5 pb-4 min-w-0">
+      {/* 1. Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+            <Users className="h-4 w-4 sm:h-5 sm:w-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+              Customers
+            </h1>
+            <p className="text-xs text-slate-500 truncate">
+              Manage customer profiles, advances and credit balances
+            </p>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex items-center gap-2 shrink-0">
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={loadCustomers}
-            className="shrink-0"
+            disabled={loading}
+            className="h-9 px-2.5 rounded-xl border-slate-200"
             title="Refresh"
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
           </Button>
           <Button
             type="button"
             onClick={openAddCustomer}
-            className="bg-[#176B3A] hover:bg-[#12552e] text-white flex-1 sm:flex-initial"
+            size="sm"
+            className="h-9 px-3.5 rounded-xl bg-[#176B3A] hover:bg-[#12552e] text-white font-semibold shadow-xs"
           >
-            <Plus className="h-4 w-4 mr-1.5" />
+            <Plus className="h-4 w-4 mr-1" />
             Add Customer
           </Button>
         </div>
       </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Card className="p-3.5 sm:p-4 border-slate-200 bg-white">
-          <p className="text-xs font-medium text-slate-500">Total Customers</p>
-          <p className="text-xl sm:text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-            {summary.totalCustomers}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {summary.activeCustomers} active
-          </p>
+      {/* 2. Compact Summary Cards (2-col on mobile/tablet, 4-col on desktop) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+        <Card className="p-3 border-slate-200 bg-white shadow-2xs rounded-2xl flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+              Total Customers
+            </p>
+            <p className="text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">
+              {summary.totalCustomers}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {summary.activeCustomers} active
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+            <Users className="h-4 w-4" />
+          </div>
         </Card>
 
-        <Card className="p-3.5 sm:p-4 border-slate-200 bg-white">
-          <p className="text-xs font-medium text-slate-500">Total Purchases</p>
-          <p className="text-xl sm:text-2xl font-bold text-slate-900 mt-1 tabular-nums truncate">
-            {formatCurrency(summary.totalPurchases)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Across all customers
-          </p>
+        <Card className="p-3 border-slate-200 bg-white shadow-2xs rounded-2xl flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+              Total Purchases
+            </p>
+            <p className="text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums truncate">
+              {formatCurrency(summary.totalPurchases, true)}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              All billed sales
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-[#EAF5EE] text-[#176B3A] flex items-center justify-center shrink-0">
+            <ShoppingBag className="h-4 w-4" />
+          </div>
         </Card>
 
-        <Card className="p-3.5 sm:p-4 border-slate-200 bg-white">
-          <p className="text-xs font-medium text-slate-500">Total Paid</p>
-          <p className="text-xl sm:text-2xl font-bold text-[#176B3A] mt-1 tabular-nums truncate">
-            {formatCurrency(summary.totalPaid)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Payments collected
-          </p>
+        <Card className="p-3 border-emerald-200/80 bg-white shadow-2xs rounded-2xl flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+              Total Paid
+            </p>
+            <p className="text-lg sm:text-xl font-extrabold text-[#176B3A] mt-0.5 tabular-nums truncate">
+              {formatCurrency(summary.totalPaid, true)}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              Payments collected
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-emerald-50 text-[#2E9D59] flex items-center justify-center shrink-0">
+            <CheckCircle2 className="h-4 w-4" />
+          </div>
         </Card>
 
-        <Card className="p-3.5 sm:p-4 border-slate-200 bg-white">
-          <p className="text-xs font-medium text-slate-500">
-            Outstanding Balance
-          </p>
-          <p
-            className={`text-xl sm:text-2xl font-bold mt-1 tabular-nums truncate ${
-              summary.totalOutstandingCredit > 0
-                ? "text-amber-700"
-                : "text-slate-900"
-            }`}
-          >
-            {formatCurrency(summary.totalOutstandingCredit)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {summary.customersWithCredit} with balance due
-          </p>
+        <Card className="p-3 border-amber-200/80 bg-white shadow-2xs rounded-2xl flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">
+              Outstanding Balance
+            </p>
+            <p
+              className={`text-lg sm:text-xl font-extrabold mt-0.5 tabular-nums truncate ${
+                summary.totalOutstandingCredit > 0
+                  ? "text-amber-700"
+                  : "text-slate-900"
+              }`}
+            >
+              {formatCurrency(summary.totalOutstandingCredit, true)}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {summary.customersWithCredit} with balance due
+            </p>
+          </div>
+          <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+            <AlertTriangle className="h-4 w-4" />
+          </div>
         </Card>
       </div>
 
-      {/* Search & Filters */}
-      <Card className="p-3.5 sm:p-4 border-slate-200 bg-white">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-          <div className="md:col-span-6 relative">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by customer name or phone number..."
-              className="pl-9"
-            />
-          </div>
-
-          <div className="md:col-span-3">
-            <select
-              aria-label="Filter by customer status"
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value as "ALL" | "ACTIVE" | "INACTIVE");
-                setPage(1);
-              }}
-              className="w-full h-10 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+      {/* 3. Compact Search & Filters */}
+      <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+        <div className="relative flex-1 min-w-0">
+          <Search className="h-4 w-4 text-[#176B3A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search customer name or phone..."
+            className="pl-9 pr-8 h-9 rounded-xl bg-white border-slate-200 text-xs sm:text-sm shadow-2xs"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
             >
-              <option value="ALL">Status: All</option>
-              <option value="ACTIVE">Status: Active</option>
-              <option value="INACTIVE">Status: Inactive</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
-            <select
-              aria-label="Filter by outstanding balance"
-              value={balanceFilter}
-              onChange={(e) => {
-                setBalanceFilter(
-                  e.target.value as "ALL" | "OUTSTANDING" | "PAID"
-                );
-                setPage(1);
-              }}
-              className="w-full h-10 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
-            >
-              <option value="ALL">Balance: All</option>
-              <option value="OUTSTANDING">With Outstanding Balance</option>
-              <option value="PAID">Fully Paid (₹0)</option>
-            </select>
-          </div>
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
-      </Card>
 
-      {/* Customer Directory */}
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+          <select
+            aria-label="Filter by customer status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as "ALL" | "ACTIVE" | "INACTIVE");
+              setPage(1);
+            }}
+            className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 shadow-2xs focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+          >
+            <option value="ALL">Status: All</option>
+            <option value="ACTIVE">Active</option>
+            <option value="INACTIVE">Inactive</option>
+          </select>
+
+          <select
+            aria-label="Filter by outstanding balance"
+            value={balanceFilter}
+            onChange={(e) => {
+              setBalanceFilter(
+                e.target.value as "ALL" | "OUTSTANDING" | "PAID"
+              );
+              setPage(1);
+            }}
+            className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 shadow-2xs focus:outline-none focus:ring-2 focus:ring-[#176B3A]"
+          >
+            <option value="ALL">Balance: All</option>
+            <option value="OUTSTANDING">Outstanding</option>
+            <option value="PAID">Fully Paid</option>
+          </select>
+        </div>
+      </div>
+
+      {/* 4. Customer Directory */}
       {loading ? (
-        <Card className="p-4 space-y-3 border-slate-200 bg-white">
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-10 w-full" />
-          <Skeleton className="h-10 w-full" />
-        </Card>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-2.5">
+          {[0, 1, 2].map((i) => (
+            <Card key={i} className="p-3.5 border-slate-200 bg-white rounded-2xl space-y-2">
+              <Skeleton className="h-5 w-1/3" />
+              <Skeleton className="h-10 w-full" />
+            </Card>
+          ))}
+        </div>
       ) : customers.length === 0 ? (
-        <Card className="p-8 border-slate-200 bg-white">
+        <Card className="p-6 border-slate-200 bg-white rounded-2xl">
           <EmptyState
-            icon={<Users className="h-8 w-8 text-slate-400" />}
+            icon={<Users className="h-7 w-7 text-slate-400" />}
             title="No customers found"
             description="Try adjusting your search or filters, or add a new customer."
             action={
               <Button
                 type="button"
                 onClick={openAddCustomer}
+                size="sm"
                 className="bg-[#176B3A] hover:bg-[#12552e] text-white"
               >
-                <Plus className="h-4 w-4 mr-1.5" />
+                <Plus className="h-4 w-4 mr-1" />
                 Add Customer
               </Button>
             }
@@ -310,26 +356,24 @@ export default function CustomersDirectoryPage() {
         </Card>
       ) : (
         <>
-          {/* Desktop & Tablet Table */}
-          <Card className="hidden md:block overflow-hidden border-slate-200 bg-white">
+          {/* Desktop Table (lg+) */}
+          <Card className="hidden lg:block overflow-hidden border-slate-200 bg-white rounded-2xl shadow-2xs">
             <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
                   <tr>
-                    <th className="px-4 py-3 font-medium">Customer Name</th>
-                    <th className="px-4 py-3 font-medium">Phone Number</th>
-                    <th className="px-4 py-3 font-medium">Village / Address</th>
-                    <th className="px-4 py-3 font-medium text-right">
-                      Total Purchases
+                    <th className="px-4 py-3 font-semibold">Customer Name</th>
+                    <th className="px-4 py-3 font-semibold">Phone</th>
+                    <th className="px-4 py-3 font-semibold">Location</th>
+                    <th className="px-4 py-3 font-semibold text-right">
+                      Purchases
                     </th>
-                    <th className="px-4 py-3 font-medium text-right">
-                      Total Paid
+                    <th className="px-4 py-3 font-semibold text-right">Paid</th>
+                    <th className="px-4 py-3 font-semibold text-right">
+                      Outstanding
                     </th>
-                    <th className="px-4 py-3 font-medium text-right">
-                      Outstanding Balance
-                    </th>
-                    <th className="px-4 py-3 font-medium">Status</th>
-                    <th className="px-4 py-3 font-medium text-right">
+                    <th className="px-4 py-3 font-semibold">Status</th>
+                    <th className="px-4 py-3 font-semibold text-right">
                       Actions
                     </th>
                   </tr>
@@ -338,13 +382,14 @@ export default function CustomersDirectoryPage() {
                   {customers.map((c) => {
                     const cid = c._id || (c as any).id;
                     const outstanding = Number(c.outstandingCredit ?? 0);
+                    const advanceBal = Number((c as any).advanceBalance ?? 0);
                     return (
                       <tr
                         key={cid}
                         onClick={() => router.push(`/customers/${cid}`)}
                         className="hover:bg-emerald-50/40 cursor-pointer transition-colors"
                       >
-                        <td className="px-4 py-3 font-semibold text-slate-900">
+                        <td className="px-4 py-3 font-semibold text-sm text-slate-900">
                           <Link
                             href={`/customers/${cid}`}
                             onClick={(e) => e.stopPropagation()}
@@ -356,13 +401,13 @@ export default function CustomersDirectoryPage() {
                         <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
                           {c.phone}
                         </td>
-                        <td className="px-4 py-3 text-slate-600 max-w-[200px] truncate">
+                        <td className="px-4 py-3 text-slate-600 max-w-[180px] truncate">
                           {c.village || c.address || "—"}
                         </td>
                         <td className="px-4 py-3 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
                           {formatCurrency(c.totalPurchases)}
                         </td>
-                        <td className="px-4 py-3 text-right font-medium text-[#176B3A] tabular-nums whitespace-nowrap">
+                        <td className="px-4 py-3 text-right font-semibold text-[#176B3A] tabular-nums whitespace-nowrap">
                           {formatCurrency(c.totalPaid)}
                         </td>
                         <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">
@@ -375,9 +420,9 @@ export default function CustomersDirectoryPage() {
                           >
                             {formatCurrency(outstanding)}
                           </span>
-                          {Number((c as any).advanceBalance ?? 0) > 0 && (
-                            <span className="block text-[11px] font-medium text-[#176B3A]">
-                              Advance: {formatCurrency(Number((c as any).advanceBalance ?? 0))}
+                          {advanceBal > 0 && (
+                            <span className="block text-[10px] font-semibold text-[#176B3A]">
+                              Adv: {formatCurrency(advanceBal)}
                             </span>
                           )}
                         </td>
@@ -385,8 +430,8 @@ export default function CustomersDirectoryPage() {
                           <Badge
                             className={
                               c.status === "ACTIVE"
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                : "bg-slate-100 text-slate-600 border border-slate-200"
+                                ? "bg-emerald-50 text-[#176B3A] border border-emerald-200 text-[10px]"
+                                : "bg-slate-100 text-slate-600 border border-slate-200 text-[10px]"
                             }
                           >
                             {c.status === "ACTIVE" ? "Active" : "Inactive"}
@@ -399,7 +444,7 @@ export default function CustomersDirectoryPage() {
                           <div className="flex items-center justify-end gap-1.5">
                             <Link
                               href={`/customers/${cid}`}
-                              className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white px-2.5 h-8 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 h-8 text-xs font-medium text-slate-700 hover:bg-slate-50"
                               title="View Profile"
                             >
                               <Eye className="h-3.5 w-3.5 mr-1" />
@@ -411,7 +456,7 @@ export default function CustomersDirectoryPage() {
                               size="sm"
                               onClick={(e) => openEditCustomer(c, e)}
                               title="Edit Customer"
-                              className="h-8 px-2.5"
+                              className="h-8 px-2 rounded-lg"
                             >
                               <Edit2 className="h-3.5 w-3.5" />
                             </Button>
@@ -421,7 +466,7 @@ export default function CustomersDirectoryPage() {
                               size="sm"
                               onClick={(e) => openReceiveAdvance(c, e)}
                               title="Receive Advance Deposit"
-                              className="h-8 px-2.5 text-[#176B3A] border-emerald-200 hover:bg-emerald-50 text-xs"
+                              className="h-8 px-2.5 rounded-lg text-[#176B3A] border-emerald-200 hover:bg-emerald-50 text-xs"
                             >
                               <Wallet className="h-3.5 w-3.5 mr-1" />
                               Advance
@@ -431,7 +476,7 @@ export default function CustomersDirectoryPage() {
                                 type="button"
                                 size="sm"
                                 onClick={(e) => openRecordPayment(c, e)}
-                                className="h-8 px-2.5 bg-[#176B3A] hover:bg-[#12552e] text-white text-xs"
+                                className="h-8 px-2.5 rounded-lg bg-[#176B3A] hover:bg-[#12552e] text-white text-xs"
                               >
                                 <CreditCard className="h-3.5 w-3.5 mr-1" />
                                 Pay
@@ -447,104 +492,117 @@ export default function CustomersDirectoryPage() {
             </div>
           </Card>
 
-          {/* Mobile Cards */}
-          <div className="grid grid-cols-1 gap-3 md:hidden">
+          {/* Mobile & Tablet Cards (< lg) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 lg:hidden">
             {customers.map((c) => {
               const cid = c._id || (c as any).id;
               const outstanding = Number(c.outstandingCredit ?? 0);
+              const advanceBal = Number((c as any).advanceBalance ?? 0);
+
               return (
                 <Card
                   key={cid}
                   onClick={() => router.push(`/customers/${cid}`)}
-                  className="p-4 border-slate-200 bg-white space-y-3 active:bg-slate-50 cursor-pointer"
+                  className="p-3 border-slate-200 bg-white rounded-2xl shadow-2xs space-y-2.5 active:bg-slate-50 cursor-pointer flex flex-col justify-between"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-900 truncate">
-                        {c.name}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 mt-0.5">
-                        <span className="inline-flex items-center gap-1">
-                          <Phone className="h-3 w-3" />
-                          {c.phone}
-                        </span>
-                        {(c.village || c.address) && (
-                          <span className="inline-flex items-center gap-1 truncate">
-                            <MapPin className="h-3 w-3 shrink-0" />
-                            {c.village || c.address}
+                  <div className="space-y-2">
+                    {/* Name & Status */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-slate-900 truncate">
+                          {c.name}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <Phone className="h-3 w-3 text-[#176B3A]" />
+                            {c.phone}
                           </span>
-                        )}
+                          {(c.village || c.address) && (
+                            <span className="inline-flex items-center gap-1 truncate max-w-[170px]">
+                              <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
+                              {c.village || c.address}
+                            </span>
+                          )}
+                        </div>
                       </div>
+                      <Badge
+                        className={
+                          c.status === "ACTIVE"
+                            ? "bg-emerald-50 text-[#176B3A] border border-emerald-200 text-[10px] shrink-0"
+                            : "bg-slate-100 text-slate-600 border border-slate-200 text-[10px] shrink-0"
+                        }
+                      >
+                        {c.status === "ACTIVE" ? "Active" : "Inactive"}
+                      </Badge>
                     </div>
-                    <Badge
-                      className={
-                        c.status === "ACTIVE"
-                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0"
-                          : "bg-slate-100 text-slate-600 border border-slate-200 shrink-0"
-                      }
-                    >
-                      {c.status === "ACTIVE" ? "Active" : "Inactive"}
-                    </Badge>
-                  </div>
 
-                  <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2.5 text-xs">
-                    <div>
-                      <span className="text-slate-500 block">Purchases</span>
-                      <span className="font-semibold text-slate-900 tabular-nums">
-                        {formatCurrency(c.totalPurchases)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Paid</span>
-                      <span className="font-semibold text-[#176B3A] tabular-nums">
-                        {formatCurrency(c.totalPaid)}
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-slate-500 block">Balance</span>
-                      <div className="font-bold tabular-nums">
+                    {/* 3-Column Financial Summary */}
+                    <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#F7F9F6] border border-slate-200/70 p-2 text-xs">
+                      <div className="min-w-0">
+                        <span className="text-[10px] text-slate-500 block">
+                          Purchases
+                        </span>
+                        <span className="font-bold text-slate-900 tabular-nums truncate block">
+                          {formatCurrency(c.totalPurchases, true)}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-[10px] text-slate-500 block">
+                          Paid
+                        </span>
+                        <span className="font-bold text-[#176B3A] tabular-nums truncate block">
+                          {formatCurrency(c.totalPaid, true)}
+                        </span>
+                      </div>
+                      <div className="text-right min-w-0">
+                        <span className="text-[10px] text-slate-500 block">
+                          Outstanding
+                        </span>
                         <span
-                          className={
+                          className={`font-bold tabular-nums truncate block ${
                             outstanding > 0 ? "text-amber-700" : "text-slate-900"
-                          }
+                          }`}
                         >
-                          {formatCurrency(outstanding)}
+                          {formatCurrency(outstanding, true)}
                         </span>
-                        {Number((c as any).advanceBalance ?? 0) > 0 && (
-                          <span className="block text-[10px] font-semibold text-[#176B3A]">
-                            Adv: {formatCurrency(Number((c as any).advanceBalance ?? 0))}
+                        {advanceBal > 0 && (
+                          <span className="block text-[10px] font-semibold text-[#2E9D59] truncate">
+                            Adv: {formatCurrency(advanceBal, true)}
                           </span>
                         )}
                       </div>
                     </div>
                   </div>
 
+                  {/* Compact Action Buttons */}
                   <div
-                    className="flex items-center gap-2 pt-1"
+                    className="flex flex-wrap items-center gap-1.5 pt-1"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <Link
                       href={`/customers/${cid}`}
-                      className="flex-1 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white h-9 text-xs font-semibold text-slate-700"
+                      className="flex-1 min-w-[80px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white h-8 px-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
-                      <Eye className="h-3.5 w-3.5 mr-1.5" />
-                      View Profile
+                      <Eye className="h-3.5 w-3.5 mr-1" />
+                      Profile
                     </Link>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={(e) => openEditCustomer(c, e)}
-                      className="h-9 px-3"
+                      className="h-8 px-2.5 rounded-lg text-xs"
+                      title="Edit"
                     >
-                      <Edit2 className="h-3.5 w-3.5" />
+                      <Edit2 className="h-3.5 w-3.5 mr-1" />
+                      Edit
                     </Button>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={(e) => openReceiveAdvance(c, e)}
-                      className="h-9 px-3 text-[#176B3A] border-emerald-200 hover:bg-emerald-50"
+                      className="h-8 px-2.5 rounded-lg text-xs text-[#176B3A] border-emerald-200 hover:bg-emerald-50"
                     >
                       <Wallet className="h-3.5 w-3.5 mr-1" />
                       Advance
@@ -554,7 +612,7 @@ export default function CustomersDirectoryPage() {
                         type="button"
                         size="sm"
                         onClick={(e) => openRecordPayment(c, e)}
-                        className="h-9 px-3 bg-[#176B3A] hover:bg-[#12552e] text-white"
+                        className="h-8 px-2.5 rounded-lg text-xs bg-[#176B3A] hover:bg-[#12552e] text-white"
                       >
                         <CreditCard className="h-3.5 w-3.5 mr-1" />
                         Pay
@@ -568,7 +626,7 @@ export default function CustomersDirectoryPage() {
 
           {/* Pagination */}
           {totalPages > 1 && (
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center justify-between pt-1">
               <p className="text-xs text-slate-500">
                 Page {page} of {totalPages}
               </p>
@@ -579,9 +637,10 @@ export default function CustomersDirectoryPage() {
                   size="sm"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="h-8 text-xs rounded-lg"
                 >
-                  <ChevronLeft className="h-4 w-4 mr-1" />
-                  Previous
+                  <ChevronLeft className="h-3.5 w-3.5 mr-1" />
+                  Prev
                 </Button>
                 <Button
                   type="button"
@@ -589,9 +648,10 @@ export default function CustomersDirectoryPage() {
                   size="sm"
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="h-8 text-xs rounded-lg"
                 >
                   Next
-                  <ChevronRight className="h-4 w-4 ml-1" />
+                  <ChevronRight className="h-3.5 w-3.5 ml-1" />
                 </Button>
               </div>
             </div>

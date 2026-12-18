@@ -64,6 +64,7 @@ export interface CreateSupplierPaymentInput {
   paymentMethod: SupplierPaymentMethod;
   paymentReference?: string;
   allocations?: CreatePaymentAllocationInput[];
+  applyAvailableAdvance?: boolean;
   notes?: string;
   idempotencyKey?: string;
 }
